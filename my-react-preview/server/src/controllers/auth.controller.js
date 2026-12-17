@@ -260,6 +260,7 @@ const login = async (req, res) => {
 
     return ok(res, { token, user: withDeviceLimit(user), deviceId: activeDeviceId });
   } catch (err) {
+    console.error("LOGIN ERROR:", err);
     return fail(res, "Login failed. Please try again.", 500);
   }
 };
