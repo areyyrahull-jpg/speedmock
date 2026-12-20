@@ -1,35 +1,43 @@
 /**
  * ForgotPassword.jsx  —  Account Recovery Page
- * ─────────────────────────────────────────────
- * Recovery via mobile OTP only.
+ * Recovery via mobile OTP.
  *
  * Flow:
- *   Step 1   → Enter mobile number
- *              → API checks if number is registered
- *              → If NO  : show "not registered" error
- *              → If YES : send OTP, move to step 2
- *   Step 2   → Enter 6-digit OTP
- *              → Verify OTP with API
- *              → If wrong   : show error, allow resend
- *              → If correct : move to the "set new password" view
- *   Step 2.5 → Enter + confirm new password
- *              → Calls /reset-password with the resetToken from step 2
- *              → Stores the returned session token (via AuthContext)
- *   Step 3   → Success screen → redirect to dashboard (now actually authenticated)
+ *   Step 1   → Enter mobile → check-mobile → send-recovery-otp
+ *   Step 2   → Enter OTP → verify-recovery-otp
+ *   Step 2.5 → Enter + confirm new password → reset-password
+ *   Step 3   → Success → back to login (user logs in with new password)
  *
  * Props:
- *   onBack      fn()     — go back to login page
- *   onRecovered fn()     — called after successful recovery
+ *   onBack      fn()  — go back to login page
+ *   onRecovered fn()  — optional, called when user taps the final button
+ *                       (defaults to onBack)
  *
- * API endpoints needed (server):
- *   POST /api/auth/check-mobile        { mobile } → { exists: bool }
- *   POST /api/auth/send-recovery-otp   { mobile } → { sent: bool }
- *   POST /api/auth/verify-recovery-otp { mobile, otp } → { valid: bool, resetToken: string }
- *   POST /api/auth/reset-password      { mobile, newPassword, resetToken } → { token, user }
+ * Env (Vercel):  VITE_API_URL = https://speedmock-production-e64652eb.up.railway.app/api
+ *
+ * Backend endpoints used:
+ *   POST /auth/check-mobile        { mobile }                          → { success, exists }
+ *   POST /auth/send-recovery-otp   { mobile }                          → { success, sent }
+ *   POST /auth/verify-recovery-otp { mobile, otp }                     → { success, resetToken }
+ *   POST /auth/reset-password      { mobile, otp, password, resetToken } → { success, message }
  */
 
 import { useState, useEffect, useRef } from "react";
-import { useAuth } from "../../context/AuthContext";
+
+// Base URL already ends in /api. Falls back to localhost for local dev only.
+const API = (import.meta.env.VITE_API_URL || "http://localhost:5000/api").replace(/\/$/, "");
+
+// Small helper: POST JSON and always return parsed body (even on errors)
+const post = async (path, body) => {
+  const res = await fetch(`${API}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  let data = {};
+  try { data = await res.json(); } catch { /* non-JSON response */ }
+  return { ok: res.ok, status: res.status, data };
+};
 
 // ─── CSS ──────────────────────────────────────────────────────────
 const CSS = `
@@ -93,7 +101,6 @@ button, input { font-family: 'DM Sans', sans-serif; }
   background-size: 40px 40px;
 }
 
-/* logo */
 .fp-logo {
   display: flex; align-items: center; gap: 9px;
   cursor: pointer; position: relative; z-index: 1;
@@ -103,7 +110,6 @@ button, input { font-family: 'DM Sans', sans-serif; }
   font-size: 20px; letter-spacing: 2.5px; color: var(--f);
 }
 
-/* journey section */
 .fp-journey { position: relative; z-index: 1; }
 .fp-journey-title {
   font-family: 'Bebas Neue', sans-serif;
@@ -116,7 +122,6 @@ button, input { font-family: 'DM Sans', sans-serif; }
   line-height: 1.75; max-width: 290px; margin-bottom: 44px;
 }
 
-/* step track */
 .fp-track { position: relative; display: flex; flex-direction: column; }
 .fp-track-step {
   display: flex; align-items: flex-start;
@@ -124,7 +129,6 @@ button, input { font-family: 'DM Sans', sans-serif; }
 }
 .fp-track-step:last-child { padding-bottom: 0; }
 
-/* vertical connector line */
 .fp-track-step:not(:last-child)::after {
   content: ''; position: absolute;
   left: 15px; top: 33px; bottom: 0; width: 2px;
@@ -135,7 +139,6 @@ button, input { font-family: 'DM Sans', sans-serif; }
   background: linear-gradient(to bottom, var(--f), rgba(217,70,239,.25));
 }
 
-/* circle */
 .fp-circle {
   width: 32px; height: 32px; border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
@@ -151,7 +154,6 @@ button, input { font-family: 'DM Sans', sans-serif; }
   border-color: var(--green); background: rgba(34,197,94,.15); color: var(--green);
 }
 
-/* train */
 .fp-train-icon {
   position: absolute; left: 6px; font-size: 16px;
   filter: drop-shadow(0 0 6px rgba(217,70,239,.9));
@@ -166,7 +168,6 @@ button, input { font-family: 'DM Sans', sans-serif; }
 .fp-track-step.active .fp-step-desc  { color: var(--m); }
 .fp-track-step.done   .fp-step-label { color: var(--green); }
 
-/* bottom badges */
 .fp-left-bottom { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 10px; }
 .fp-badge {
   display: flex; align-items: center; gap: 10px;
@@ -183,7 +184,6 @@ button, input { font-family: 'DM Sans', sans-serif; }
 }
 .fp-form { width: 100%; max-width: 400px; }
 
-/* step panels */
 .fp-panel { animation: fp-in 0.38s cubic-bezier(0.34,1.56,0.64,1) both; }
 .fp-panel.shake { animation: fp-shake 0.4s ease both; }
 
@@ -192,7 +192,6 @@ button, input { font-family: 'DM Sans', sans-serif; }
 .fp-p  { font-size: 13px; color: var(--m); line-height: 1.75; margin-bottom: 28px; }
 .fp-p strong { color: var(--t); }
 
-/* form group */
 .fp-fg       { margin-bottom: 6px; }
 .fp-fg label { display: block; font-size: 11px; font-weight: 700; letter-spacing: .8px; color: var(--m); margin-bottom: 7px; text-transform: uppercase; }
 .fp-row      { display: flex; gap: 8px; }
@@ -203,7 +202,6 @@ button, input { font-family: 'DM Sans', sans-serif; }
 .fp-input.err { border-color: var(--red); background: rgba(239,68,68,.05); box-shadow: 0 0 0 3px rgba(239,68,68,.1); }
 .fp-hint { font-size: 11px; color: var(--m2); margin-top: 6px; line-height: 1.5; }
 
-/* error box */
 .fp-error {
   display: flex; align-items: flex-start; gap: 9px;
   padding: 11px 13px; border-radius: 9px; margin-bottom: 16px;
@@ -212,7 +210,6 @@ button, input { font-family: 'DM Sans', sans-serif; }
   animation: fp-in .25s ease both;
 }
 
-/* OTP boxes */
 .fp-otp-row { display: flex; gap: 10px; justify-content: center; margin: 24px 0; }
 .fp-otp-box {
   width: 52px; height: 60px; text-align: center;
@@ -225,11 +222,9 @@ button, input { font-family: 'DM Sans', sans-serif; }
 .fp-otp-box.filled { border-color: rgba(217,70,239,.4); }
 .fp-otp-box.err    { border-color: var(--red); }
 
-/* resend */
 .fp-resend { text-align: center; font-size: 12px; color: var(--m); margin-bottom: 20px; }
 .fp-resend button { background: none; border: none; color: var(--f); font-weight: 600; font-size: 12px; cursor: pointer; }
 
-/* buttons */
 .fp-btn {
   width: 100%; padding: 13px; border: none; border-radius: 9px;
   font-size: 14px; font-weight: 700; cursor: pointer;
@@ -256,7 +251,6 @@ button, input { font-family: 'DM Sans', sans-serif; }
 .fp-back { text-align: center; font-size: 12px; color: var(--m); margin-top: 8px; }
 .fp-back button { background: none; border: none; color: var(--f); font-weight: 600; font-size: 12px; cursor: pointer; }
 
-/* success */
 .fp-success { text-align: center; animation: fp-in .5s cubic-bezier(0.34,1.56,0.64,1) both; }
 .fp-success-ring { width: 92px; height: 92px; border-radius: 50%; margin: 0 auto 24px; background: rgba(34,197,94,.1); border: 2px solid rgba(34,197,94,.3); display: flex; align-items: center; justify-content: center; font-size: 40px; animation: fp-success-ring .6s cubic-bezier(0.34,1.56,0.64,1) both; box-shadow: 0 0 48px rgba(34,197,94,.2); }
 .fp-success h2 { font-family: 'Bebas Neue', sans-serif; font-size: 30px; letter-spacing: 2px; color: var(--t); margin-bottom: 8px; }
@@ -344,14 +338,12 @@ function useCountdown(initial = 30) {
 const STEPS = [
   { n: 1, label: "Enter Mobile",     desc: "Your registered number"   },
   { n: 2, label: "Verify OTP",       desc: "6-digit code via SMS"     },
-  { n: 3, label: "Access Restored",  desc: "Back on track!"           },
+  { n: 3, label: "Password Reset",   desc: "Back on track!"           },
 ];
-// train top position per step
 const TRAIN_TOP = { 1: 7, 2: 106, 3: 205 };
 
 // ─── COMPONENT ────────────────────────────────────────────────────
 export default function ForgotPassword({ onBack, onRecovered }) {
-  const { resetPassword } = useAuth();
   const [step,       setStep]      = useState(1);
   const [mobile,     setMobile]    = useState("");
   const [otp,        setOtp]       = useState("");
@@ -362,8 +354,6 @@ export default function ForgotPassword({ onBack, onRecovered }) {
   const [timer, resetTimer]        = useCountdown(30);
   const styleRef = useRef(null);
 
-  // Set once OTP is verified — holds the short-lived token the backend
-  // requires to actually change the password (from /verify-recovery-otp)
   const [resetToken,   setResetToken]   = useState("");
   const [otpVerified,  setOtpVerified]  = useState(false);
   const [newPassword,  setNewPassword]  = useState("");
@@ -407,29 +397,30 @@ export default function ForgotPassword({ onBack, onRecovered }) {
     setChecking(true);
     try {
       // 1. Check if mobile is registered
-      const checkRes  = await fetch("http://localhost:5000/api/auth/check-mobile", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mobile }),
-      });
-      const checkData = await checkRes.json();
+      const check = await post("/auth/check-mobile", { mobile });
 
-      if (!checkData.exists) {
+      if (!check.ok) {
+        setError(check.data.message || "Something went wrong. Please try again.");
+        triggerShake();
+        return;
+      }
+
+      if (!check.data.exists) {
         setError(
           "This mobile number is not registered with SpeedMock. " +
           "Please check the number or sign up for a new account."
         );
         triggerShake();
-        setChecking(false);
         return;
       }
 
       // 2. Number found — send OTP
-      await fetch("http://localhost:5000/api/auth/send-recovery-otp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mobile }),
-      });
+      const sent = await post("/auth/send-recovery-otp", { mobile });
+      if (!sent.ok || !sent.data.success) {
+        setError(sent.data.message || "Could not send OTP. Please try again.");
+        triggerShake();
+        return;
+      }
 
       setStep(2);
       resetTimer();
@@ -453,23 +444,16 @@ export default function ForgotPassword({ onBack, onRecovered }) {
 
     setVerifying(true);
     try {
-      const res  = await fetch("http://localhost:5000/api/auth/verify-recovery-otp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mobile, otp }),
-      });
-      const data = await res.json();
+      const { ok, data } = await post("/auth/verify-recovery-otp", { mobile, otp });
 
-      if (!data.valid) {
-        setError("Incorrect OTP. Please check and try again.");
+      // Backend returns { success: true, resetToken } on a valid OTP
+      if (!ok || !data.success) {
+        setError(data.message || "Incorrect OTP. Please check and try again.");
         setOtp("");
         triggerShake();
         return;
       }
 
-      // Previously this jumped straight to step 3 ("Access Restored")
-      // without ever letting the user set a new password or getting
-      // them a session token — they'd land on /dashboard unauthenticated.
       setResetToken(data.resetToken);
       setOtpVerified(true);
 
@@ -498,13 +482,23 @@ export default function ForgotPassword({ onBack, onRecovered }) {
 
     setSettingPass(true);
     try {
-      // Goes through AuthContext -> authService.resetPassword(), which
-      // calls POST /api/auth/reset-password AND stores the returned
-      // token/user so the user actually has a valid session afterward.
-      await resetPassword(mobile, newPassword, resetToken);
+      // Backend expects: mobile, otp, password (resetToken sent too for future use)
+      const { ok, data } = await post("/auth/reset-password", {
+        mobile,
+        otp,
+        password: newPassword,
+        resetToken,
+      });
+
+      if (!ok || !data.success) {
+        setError(data.message || "Could not reset password. Please try again.");
+        triggerShake();
+        return;
+      }
+
       setStep(3);
-    } catch (err) {
-      setError(err.message || "Could not reset password. Please try again.");
+    } catch {
+      setError("Network error. Please try again.");
       triggerShake();
     } finally {
       setSettingPass(false);
@@ -515,12 +509,17 @@ export default function ForgotPassword({ onBack, onRecovered }) {
   const handleResend = async () => {
     setOtp(""); setError("");
     resetTimer();
-    await fetch("http://localhost:5000/api/auth/send-recovery-otp", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mobile }),
-    });
+    try {
+      const sent = await post("/auth/send-recovery-otp", { mobile });
+      if (!sent.ok || !sent.data.success) {
+        setError(sent.data.message || "Could not resend OTP. Please try again.");
+      }
+    } catch {
+      setError("Network error. Please try again.");
+    }
   };
+
+  const finish = () => (onRecovered ? onRecovered() : onBack?.());
 
   return (
     <div className="fp-page">
@@ -545,7 +544,6 @@ export default function ForgotPassword({ onBack, onRecovered }) {
             in under 2 minutes.
           </p>
 
-          {/* step tracker */}
           <div className="fp-track">
             <div className="fp-train-icon" style={{ top: TRAIN_TOP[step] }}>
               🚂
@@ -568,8 +566,8 @@ export default function ForgotPassword({ onBack, onRecovered }) {
           <div className="fp-badge">
             <span style={{ fontSize: 18 }}>🔐</span>
             <p>
-              <strong>Secure & Private</strong> — OTP expires in 2 min.
-              We never store OTPs on our servers.
+              <strong>Secure & Private</strong> — Your OTP expires in 2 minutes.
+              Never share it with anyone.
             </p>
           </div>
         </div>
@@ -640,7 +638,7 @@ export default function ForgotPassword({ onBack, onRecovered }) {
             </div>
           )}
 
-          {/* ── STEP 2: Enter OTP, then set new password ── */}
+          {/* ── STEP 2: Enter OTP ── */}
           {step === 2 && !otpVerified && (
             <div className={`fp-panel${shake ? " shake" : ""}`} key="s2">
               <span className="fp-icon">📲</span>
@@ -698,7 +696,7 @@ export default function ForgotPassword({ onBack, onRecovered }) {
             </div>
           )}
 
-          {/* ── STEP 2.5: Set new password (after OTP verified) ── */}
+          {/* ── STEP 2.5: Set new password ── */}
           {step === 2 && otpVerified && (
             <div className={`fp-panel${shake ? " shake" : ""}`} key="s2-pass">
               <span className="fp-icon">🔑</span>
@@ -757,18 +755,17 @@ export default function ForgotPassword({ onBack, onRecovered }) {
           {step === 3 && (
             <div className="fp-success" key="s3">
               <div className="fp-success-ring">✓</div>
-              <h2>YOU'RE BACK!</h2>
+              <h2>PASSWORD UPDATED!</h2>
               <p>
-                Identity verified successfully. Your account access has
-                been restored. Ready to continue your preparation?
+                Your password has been reset successfully.
+                Log in with your new password to continue your preparation.
               </p>
 
               <div className="fp-summary">
                 {[
                   ["Verified Number", masked],
                   ["Method",          "Mobile OTP"],
-                  ["Status",          "✓ Access Restored"],
-                  ["Session",         "Active"],
+                  ["Status",          "✓ Password Reset"],
                 ].map(([k, v]) => (
                   <div className="fp-summary-row" key={k}>
                     <span className="fp-summary-key">{k}</span>
@@ -782,12 +779,8 @@ export default function ForgotPassword({ onBack, onRecovered }) {
                 ))}
               </div>
 
-              <button className="fp-btn" onClick={() => onRecovered?.()}>
-                Go to Dashboard →
-              </button>
-
-              <button className="fp-btn-ghost" onClick={onBack}>
-                Back to Login
+              <button className="fp-btn" onClick={finish}>
+                Go to Login →
               </button>
             </div>
           )}
