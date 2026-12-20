@@ -193,8 +193,8 @@
 .pq-card-body{
   flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;
   padding:clamp(8px,1.4vh,14px) clamp(14px,2.4vw,30px);
-  display:flex;flex-direction:column;gap:clamp(10px,2vh,20px);
 }
+.pq-fit{display:flex;flex-direction:column;gap:clamp(10px,2vh,20px)}
 
 .pq-difficulty-tag{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;padding:4px 12px;border-radius:999px}
 .pq-diff-easy{background:rgba(34,197,94,.15);color:#22c55e}
@@ -242,7 +242,7 @@
 .pq-option.correct .pq-option-letter{background:#22c55e;color:#06150c}
 .pq-option.incorrect .pq-option-letter{background:#ef4444;color:#1a0606}
 
-.pq-explanation{padding:12px 14px;background:var(--bg3);border-radius:10px;font-size:clamp(12.5px,calc(9px + .6vh),14.5px);color:var(--t2);line-height:1.55;overflow-wrap:anywhere}
+.pq-explanation{flex:none;max-height:26vh;overflow-y:auto;margin:0 clamp(14px,2.4vw,30px) clamp(6px,1vh,10px);padding:10px 14px;background:var(--bg3);border-radius:10px;font-size:clamp(12.5px,calc(9px + .6vh),14.5px);color:var(--t2);line-height:1.55;overflow-wrap:anywhere}
 .pq-explanation strong{color:var(--t)}
 
 .pq-nav-buttons{flex:none;display:flex;justify-content:space-between;gap:12px;padding:clamp(8px,1.4vh,14px) clamp(14px,2.4vw,30px);border-top:1px solid var(--b)}
@@ -346,6 +346,7 @@ button:focus-visible,[role="button"]:focus-visible{outline:2px solid var(--f);ou
   .pq-options{grid-template-columns:1fr}
   .pq-option{padding:9px 11px;gap:10px}
   .pq-option-letter{width:24px;height:24px;font-size:11px}
+  .pq-explanation{max-height:15vh;font-size:12.5px;padding:8px 12px;line-height:1.45}
   .pq-nav-buttons{padding:8px 12px;gap:10px}
   .pq-nav-buttons button{flex:1;padding:10px 12px}
   .pq-stamp{width:38px;height:38px;font-size:20px;top:8px;right:12px}
@@ -356,7 +357,7 @@ button:focus-visible,[role="button"]:focus-visible{outline:2px solid var(--f);ou
 @media(max-height:680px){
   .pq-session .pq-back{min-height:30px;font-size:12px;padding:4px 12px 4px 9px}
   .pq-card-head{padding-top:8px}
-  .pq-card-body{gap:8px}
+  .pq-fit{gap:8px}
   .pq-option{padding:6px 10px}
   .pq-option-letter{width:24px;height:24px}
   .pq-nav-buttons{padding:6px 14px}
