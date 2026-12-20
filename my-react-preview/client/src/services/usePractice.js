@@ -50,6 +50,42 @@ function resolveExamUuid(examId) {
   return uuid;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Supabase returns at most 1000 rows per request, so any "fetch rows then count
+// them" logic silently caps at 1000. These two helpers give real numbers:
+//   countRows()  → exact count via HEAD request (no rows transferred)
+//   fetchAll()   → every row, pages fetched in parallel after the first
+// ─────────────────────────────────────────────────────────────────────────────
+const PAGE = 1000;
+
+async function countRows(query) {
+  const { count, error } = await query;
+  if (error) throw error;
+  return count || 0;
+}
+
+/** `build()` must return a FRESH query created with select(cols, { count: "exact" }) and a stable .order(). */
+async function fetchAll(build) {
+  const first = await build().range(0, PAGE - 1);
+  if (first.error) throw first.error;
+  const rows = [...(first.data || [])];
+  const total = first.count ?? rows.length;
+  if (total > PAGE) {
+    const pages = [];
+    for (let from = PAGE; from < total; from += PAGE) pages.push(build().range(from, from + PAGE - 1));
+    const results = await Promise.all(pages);
+    for (const r of results) {
+      if (r.error) throw r.error;
+      rows.push(...(r.data || []));
+    }
+  }
+  return rows;
+}
+
+const getUser = () => {
+  try { return JSON.parse(localStorage.getItem("speedmock_user")); } catch { return null; }
+};
+
 /**
  * Fetch subjects for an exam from your database
  */
@@ -60,72 +96,59 @@ export function useSubjects(examId) {
 
   useEffect(() => {
     if (!examId) return;
+    let cancelled = false;
 
-    const fetchSubjects = async () => {
+    (async () => {
       try {
         setLoading(true);
-
-        // Resolve exam code → UUID (examId may be "cgl", "ntpc" etc.)
-        const examUuid = await resolveExamUuid(examId);
+        const examUuid = resolveExamUuid(examId);
 
         const { data: subjectsData, error: subjectsError } = await supabase
           .from("subjects")
           .select("id, subject_code, subject_name, marks, display_order")
           .eq("exam_id", examUuid)
           .order("display_order", { ascending: true });
-
         if (subjectsError) throw subjectsError;
 
-        const subjectIds = subjectsData.map((s) => s.id);
+        // Exact PUBLISHED question + topic counts per subject, all in parallel
+        const counts = await Promise.all(
+          subjectsData.map(async (s) => {
+            const [questions, topics] = await Promise.all([
+              countRows(
+                supabase.from("questions").select("id", { count: "exact", head: true })
+                  .eq("subject_id", s.id).eq("status", "PUBLISHED")
+              ),
+              countRows(
+                supabase.from("topics").select("id", { count: "exact", head: true })
+                  .eq("subject_id", s.id)
+              ),
+            ]);
+            return [s.id, { questions, topics }];
+          })
+        );
+        const countBySubject = Object.fromEntries(counts);
 
-        // Real published question count per subject (don't trust the stored counter column)
-        const { data: questionRows, error: qError } = await supabase
-          .from("questions")
-          .select("id, subject_id")
-          .eq("status", "PUBLISHED")
-          .in("subject_id", subjectIds);
-
-        if (qError) throw qError;
-
-        const questionCountBySubject = {};
-        (questionRows || []).forEach((q) => {
-          questionCountBySubject[q.subject_id] = (questionCountBySubject[q.subject_id] || 0) + 1;
-        });
-
-        // Real topic count per subject
-        const { data: topicRows, error: tError } = await supabase
-          .from("topics")
-          .select("id, subject_id")
-          .in("subject_id", subjectIds);
-
-        if (tError) throw tError;
-
-        const topicCountBySubject = {};
-        (topicRows || []).forEach((t) => {
-          topicCountBySubject[t.subject_id] = (topicCountBySubject[t.subject_id] || 0) + 1;
-        });
-
-        // Transform to match your UI format
-        const transformed = subjectsData.map((s) => ({
-          id: s.id,
-          code: s.subject_code,
-          name: s.subject_name,
-          marks: s.marks,
-          question_count: questionCountBySubject[s.id] || 0,
-          topic_count: topicCountBySubject[s.id] || 0,
-          display_order: s.display_order,
-        }));
-
-        setSubjects(transformed);
+        if (cancelled) return;
+        setSubjects(
+          subjectsData.map((s) => ({
+            id: s.id,
+            code: s.subject_code,
+            name: s.subject_name,
+            marks: s.marks,
+            question_count: countBySubject[s.id]?.questions ?? 0,
+            topic_count: countBySubject[s.id]?.topics ?? 0,
+            display_order: s.display_order,
+          }))
+        );
+        setError(null);
       } catch (err) {
-        
-        setError(err.message);
+        if (!cancelled) setError(err.message);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
-    };
+    })();
 
-    fetchSubjects();
+    return () => { cancelled = true; };
   }, [examId]);
 
   return { subjects, loading, error };
@@ -144,94 +167,76 @@ export function useTopics(examId, subjectCode, tier = null) {
 
   useEffect(() => {
     if (!examId || !subjectCode) return;
+    let cancelled = false;
 
-    const fetchTopics = async () => {
+    (async () => {
       try {
         setLoading(true);
-        const examUuid = await resolveExamUuid(examId);
+        const examUuid = resolveExamUuid(examId);
 
-        // Get subject by exam UUID + subject code
         const { data: subjectData, error: subjectError } = await supabase
           .from("subjects")
           .select("id, subject_name, subject_code, marks")
           .eq("exam_id", examUuid)
           .eq("subject_code", resolveSubjectCode(subjectCode))
           .single();
-
         if (subjectError) throw subjectError;
 
-        setSubject({
-          id: subjectData.id,
-          name: subjectData.subject_name,
-          code: subjectData.subject_code,
-          marks: subjectData.marks,
-        });
-
-        // Get topics for this subject (basic info only — counts come from real data below)
         const { data: topicsData, error: topicsError } = await supabase
           .from("topics")
           .select("id, topic_name, topic_code, display_order")
           .eq("subject_id", subjectData.id)
           .order("display_order", { ascending: true });
-
         if (topicsError) throw topicsError;
 
         const topicIds = topicsData.map((t) => t.id);
+        const user = getUser();
 
-        // Real published questions for this subject, so counts are always accurate
-        // and respect the selected tier (tier IS NULL = applies to both tiers).
-        const { data: questionRows, error: qError } = await supabase
-          .from("questions")
-          .select("id, topic_id, tier")
-          .eq("subject_id", subjectData.id)
-          .eq("status", "PUBLISHED");
-
-        if (qError) throw qError;
-
-        const tierLabel = tier ? `Tier-${tier}` : null;
-        const relevantQuestions = tierLabel
-          ? (questionRows || []).filter((q) => q.tier == null || q.tier === tierLabel)
-          : (questionRows || []);
-
-        const questionIdsByTopic = {};
-        relevantQuestions.forEach((q) => {
-          if (!questionIdsByTopic[q.topic_id]) questionIdsByTopic[q.topic_id] = new Set();
-          questionIdsByTopic[q.topic_id].add(q.id);
+        // ALL published questions for the subject (paged — not capped at 1000),
+        // filtered server-side to the selected tier (tier IS NULL = both tiers).
+        const questionsPromise = fetchAll(() => {
+          let q = supabase
+            .from("questions")
+            .select("id, topic_id", { count: "exact" })
+            .eq("subject_id", subjectData.id)
+            .eq("status", "PUBLISHED");
+          if (tier) q = q.or(`tier.is.null,tier.eq.Tier-${tier}`);
+          return q.order("id", { ascending: true });
         });
 
-        // Real attempted/correct counts for the logged-in user
-        const attemptedByTopic = {}; // topicId -> { questionId -> lastIsCorrect }
-        const userStr = localStorage.getItem("speedmock_user");
-        const user = userStr ? JSON.parse(userStr) : null;
+        // ALL of this user's attempts for these topics, oldest first so the
+        // LAST attempt per question wins when we build the map below.
+        const attemptsPromise = user && topicIds.length
+          ? fetchAll(() =>
+              supabase
+                .from("practice_attempts")
+                .select("question_id, topic_id, is_correct", { count: "exact" })
+                .eq("user_id", user.id)
+                .in("topic_id", topicIds)
+                .order("attempted_at", { ascending: true })
+            )
+          : Promise.resolve([]);
 
-        if (user && topicIds.length) {
-          const { data: attempts, error: attemptsError } = await supabase
-            .from("practice_attempts")
-            .select("question_id, topic_id, is_correct")
-            .eq("user_id", user.id)
-            .in("topic_id", topicIds);
+        const [questionRows, attempts] = await Promise.all([questionsPromise, attemptsPromise]);
 
-          if (attemptsError) throw attemptsError;
+        const questionIdsByTopic = {};
+        questionRows.forEach((q) => {
+          (questionIdsByTopic[q.topic_id] ||= new Set()).add(q.id);
+        });
 
-          (attempts || []).forEach((a) => {
-            if (!attemptedByTopic[a.topic_id]) attemptedByTopic[a.topic_id] = {};
-            attemptedByTopic[a.topic_id][a.question_id] = a.is_correct;
-          });
-        }
+        const lastResult = {}; // question_id -> is_correct (latest attempt)
+        attempts.forEach((a) => { lastResult[a.question_id] = a.is_correct; });
 
         const transformed = topicsData.map((t) => {
           const qIds = questionIdsByTopic[t.id] || new Set();
-          const attemptsForTopic = attemptedByTopic[t.id] || {};
-
           let attempted_count = 0;
           let correct_count = 0;
           qIds.forEach((qid) => {
-            if (qid in attemptsForTopic) {
+            if (qid in lastResult) {
               attempted_count += 1;
-              if (attemptsForTopic[qid]) correct_count += 1;
+              if (lastResult[qid]) correct_count += 1;
             }
           });
-
           return {
             id: t.id,
             name: t.topic_name,
@@ -242,16 +247,23 @@ export function useTopics(examId, subjectCode, tier = null) {
           };
         });
 
+        if (cancelled) return;
+        setSubject({
+          id: subjectData.id,
+          name: subjectData.subject_name,
+          code: subjectData.subject_code,
+          marks: subjectData.marks,
+        });
         setTopics(transformed);
+        setError(null);
       } catch (err) {
-        
-        setError(err.message);
+        if (!cancelled) setError(err.message);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
-    };
+    })();
 
-    fetchTopics();
+    return () => { cancelled = true; };
   }, [examId, subjectCode, tier]);
 
   return { subject, topics, loading, error };
@@ -269,64 +281,55 @@ export function useQuestions(topicId, language = "en", tier = null) {
 
   useEffect(() => {
     if (!topicId) return;
+    let cancelled = false;
 
-    const fetchQuestions = async () => {
+    (async () => {
       try {
         setLoading(true);
+        const user = getUser();
 
-        // Get current user from localStorage (your app uses JWT auth, not Supabase Auth)
-        const userStr = localStorage.getItem("speedmock_user");
-        const user = userStr ? JSON.parse(userStr) : null;
-
-        // Get topic info
         const { data: topicData, error: topicError } = await supabase
           .from("topics")
-          .select(`
-            id,
-            topic_name,
-            topic_code,
-            subject_id,
-            subjects:subject_id(id, subject_name)
-          `)
+          .select(`id, topic_name, topic_code, subject_id, subjects:subject_id(id, subject_name)`)
           .eq("id", topicId)
           .single();
-
         if (topicError) throw topicError;
 
-        setTopic({
-          id: topicData.id,
-          name: topicData.topic_name,
-          code: topicData.topic_code,
-          subject_name: topicData.subjects.subject_name,
-        });
-
-        // Fetch Hindi columns only when needed to save bandwidth
+        // Hindi columns only when needed, to save bandwidth
         const hiCols = language === "hi"
           ? `, question_text_hi, option_a_hi, option_b_hi, option_c_hi, option_d_hi, explanation_hi`
           : "";
 
-        // Get questions for this topic - your questions table structure
-        let query = supabase
-          .from("questions")
-          .select(`id, question_text, option_a, option_b, option_c, option_d, correct_option, explanation, difficulty, marks, question_type, tier${hiCols}`)
-          .eq("topic_id", topicId)
-          .eq("status", "PUBLISHED");
+        // Questions (paged) and previous attempts load in parallel.
+        const questionsPromise = fetchAll(() => {
+          let q = supabase
+            .from("questions")
+            .select(
+              `id, question_text, option_a, option_b, option_c, option_d, correct_option, explanation, difficulty, marks, question_type, tier${hiCols}`,
+              { count: "exact" }
+            )
+            .eq("topic_id", topicId)
+            .eq("status", "PUBLISHED");
+          if (tier) q = q.or(`tier.is.null,tier.eq.Tier-${tier}`); // NULL tier = both tiers
+          return q.order("created_at", { ascending: true }).order("id", { ascending: true });
+        });
 
-        // tier IS NULL = applies to both tiers, so always included alongside the selected tier
-        if (tier) {
-          query = query.or(`tier.is.null,tier.eq.Tier-${tier}`);
-        }
+        // Filter by topic only (no giant .in(question_ids) URL that breaks past ~hundreds of ids)
+        const attemptsPromise = user
+          ? fetchAll(() =>
+              supabase
+                .from("practice_attempts")
+                .select("question_id, is_correct", { count: "exact" })
+                .eq("user_id", user.id)
+                .eq("topic_id", topicId)
+                .order("attempted_at", { ascending: true })
+            ).catch(() => [])
+          : Promise.resolve([]);
 
-        const { data: questionsData, error: questionsError } = await query
-          .order("created_at", { ascending: true });
+        const [questionsData, attempts] = await Promise.all([questionsPromise, attemptsPromise]);
 
-        if (questionsError) throw questionsError;
+        const pick = (q, hiKey, enKey) => (language === "hi" && q[hiKey]) ? q[hiKey] : q[enKey];
 
-        // Helper: pick Hindi if available, fall back to English silently
-        const pick = (q, hiKey, enKey) =>
-          (language === "hi" && q[hiKey]) ? q[hiKey] : q[enKey];
-
-        // Transform questions - match your format
         const transformedQuestions = questionsData.map((q) => ({
           id: q.id,
           question_text: pick(q, "question_text_hi", "question_text"),
@@ -339,43 +342,37 @@ export function useQuestions(topicId, language = "en", tier = null) {
           ].filter(Boolean),
           correct_index: q.correct_option ? q.correct_option.toUpperCase().charCodeAt(0) - 65 : 0,
           correct_option: q.correct_option,
-          difficulty: q.difficulty.toLowerCase(),
+          difficulty: (q.difficulty || "medium").toLowerCase(),
           explanation: pick(q, "explanation_hi", "explanation"),
           marks: q.marks || 1,
           question_type: q.question_type || "MCQ",
         }));
 
+        // Latest attempt per question wins (rows are oldest → newest)
+        const ids = new Set(questionsData.map((q) => q.id));
+        const attemptsMap = {};
+        attempts.forEach((a) => {
+          if (ids.has(a.question_id)) attemptsMap[a.question_id] = a.is_correct ? "correct" : "incorrect";
+        });
+
+        if (cancelled) return;
+        setTopic({
+          id: topicData.id,
+          name: topicData.topic_name,
+          code: topicData.topic_code,
+          subject_name: topicData.subjects.subject_name,
+        });
         setQuestions(transformedQuestions);
-
-        // Get previous attempts if user is logged in
-        if (user) {
-          const { data: attempts, error: attemptsError } = await supabase
-            .from("practice_attempts")
-            .select("question_id, is_correct")
-            .eq("user_id", user.id)
-            .eq("topic_id", topicId)
-            .in(
-              "question_id",
-              questionsData.map((q) => q.id)
-            );
-
-          if (!attemptsError && attempts) {
-            const attemptsMap = {};
-            attempts.forEach((a) => {
-              attemptsMap[a.question_id] = a.is_correct ? "correct" : "incorrect";
-            });
-            setPreviousAttempts(attemptsMap);
-          }
-        }
+        setPreviousAttempts(attemptsMap);
+        setError(null);
       } catch (err) {
-        
-        setError(err.message);
+        if (!cancelled) setError(err.message);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
-    };
+    })();
 
-    fetchQuestions();
+    return () => { cancelled = true; };
   }, [topicId, language, tier]); // re-fetch when language or tier changes
 
   return { topic, questions, previousAttempts, loading, error };
