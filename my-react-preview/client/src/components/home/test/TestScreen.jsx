@@ -64,7 +64,7 @@ background:transparent;color:var(--m);font-family:'Outfit',sans-serif;transition
 
 /* ── SECTION TABS ── */
 .ts-section-tabs{display:flex;gap:6px;padding:10px 20px;background:var(--bg);border-bottom:1px solid var(--b);
-overflow-x:auto;scrollbar-width:none}
+overflow-x:auto;scrollbar-width:none;flex-shrink:0}
 .ts-section-tabs::-webkit-scrollbar{display:none}
 .ts-section-tab{
   display:flex;align-items:center;gap:8px;padding:9px 16px;border-radius:10px;
@@ -78,8 +78,8 @@ padding:1px 7px;border-radius:100px;background:var(--bg4)}
 .ts-section-tab.active .ts-section-count{color:var(--t)}
 
 /* ── MAIN LAYOUT ── */
-.ts-body{display:flex;flex:1;overflow:hidden}
-.ts-main{flex:1;display:flex;flex-direction:column;overflow-y:auto;padding:24px 28px}
+.ts-body{display:flex;flex:1;overflow:hidden;min-height:0}
+.ts-main{flex:1;display:flex;flex-direction:column;overflow-y:auto;padding:24px 28px;min-height:0}
 .ts-sidebar{
   width:clamp(220px, 26vw, 320px);flex-shrink:0;background:var(--bg2);border-left:1px solid var(--b);
   display:flex;flex-direction:column;overflow-y:auto;
@@ -87,7 +87,7 @@ padding:1px 7px;border-radius:100px;background:var(--bg4)}
 
 /* ── QUESTION CARD ── */
 .ts-q-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;
-animation:ts-rise .3s ease both;flex-wrap:wrap;gap:10px}
+animation:ts-rise .3s ease both;flex-wrap:wrap;gap:10px;flex-shrink:0}
 .ts-q-number{
   font-family:'Bebas Neue',sans-serif;font-size:1.6rem;color:var(--t);letter-spacing:1px;
   display:flex;align-items:center;gap:10px;
@@ -208,22 +208,27 @@ font-family:'DM Mono',monospace}
 /* ── BOTTOM ACTION BAR ── */
 .ts-actions{
   display:flex;align-items:center;justify-content:space-between;gap:12px;
-  padding:16px 0 4px;flex-wrap:wrap;
+  padding:16px 0 4px;flex-wrap:wrap;flex-shrink:0;
 }
 .ts-actions-left,.ts-actions-right{display:flex;gap:10px;flex-wrap:wrap}
 .ts-btn{
   padding:11px 20px;border-radius:10px;border:none;font-size:12.5px;font-weight:700;
   cursor:pointer;transition:all .2s;font-family:'Outfit',sans-serif;display:flex;align-items:center;gap:6px;
 }
+.ts-btn:disabled{opacity:.45;cursor:not-allowed}
 .ts-btn-clear{background:var(--bg3);color:var(--m);border:1px solid var(--b)}
 .ts-btn-clear:hover{border-color:var(--red);color:var(--red)}
 .ts-btn-mark{background:rgba(168,85,247,.1);color:var(--purple);border:1px solid rgba(168,85,247,.3)}
 .ts-btn-mark:hover{background:rgba(168,85,247,.18)}
 .ts-btn-save{background:linear-gradient(135deg,var(--f),var(--fl));color:#fff}
-.ts-btn-save:hover{box-shadow:0 6px 18px rgba(217,70,239,.35);transform:translateY(-1px)}
+.ts-btn-save:hover:not(:disabled){box-shadow:0 6px 18px rgba(217,70,239,.35);transform:translateY(-1px)}
 .ts-btn-nav{background:var(--bg3);color:var(--t);border:1px solid var(--b)}
 .ts-btn-nav:hover{border-color:rgba(217,70,239,.3)}
 .ts-btn-nav:disabled{opacity:.35;cursor:not-allowed}
+
+/* short/long button labels (short one is used on phones) */
+.ts-lbl-short{display:none}
+.ts-lbl-full{display:inline}
 
 /* ── SIDEBAR ── */
 .ts-side-section{padding:18px 18px;border-bottom:1px solid var(--b)}
@@ -334,6 +339,7 @@ background:var(--green);border:1.5px solid var(--bg2)}
 .ts-modal{
   background:var(--bg2);border:1px solid var(--b);border-radius:20px;padding:30px;
   max-width:480px;width:100%;animation:ts-pop .25s cubic-bezier(.34,1.56,.64,1) both;
+  max-height:92dvh;overflow-y:auto;
 }
 .ts-modal-icon{font-size:42px;text-align:center;margin-bottom:12px}
 .ts-modal-title{font-family:'Bebas Neue',sans-serif;font-size:1.6rem;letter-spacing:2px;color:var(--t);
@@ -371,6 +377,7 @@ font-size:11px;align-items:center;border-bottom:1px solid var(--b)}
   border-radius:10px;padding:10px 20px;display:inline-block;margin:14px 0 24px;
 }
 .ts-pause-btns{display:flex;flex-direction:column;gap:10px}
+.ts-pause-btns .ts-btn{justify-content:center}
 
 .ts-jump-topbar-btn{
   display:none; /* shown only below 640px, see media query */
@@ -387,19 +394,72 @@ font-size:11px;align-items:center;border-bottom:1px solid var(--b)}
 @media(max-width:900px){
   .ts-main{padding:18px 20px}
 }
+
+/* ════════════════════════════════════════════════════════════
+   MOBILE — no page scrolling while answering.
+   Live mode is a fixed split screen:
+     [ question — scrolls inside its own box if it is long ]
+     [ options  — always visible, pinned right below      ]
+     [ action buttons — always visible, single row         ]
+════════════════════════════════════════════════════════════ */
 @media(max-width:640px){
   .ts-sidebar{display:none}
   .ts-body{flex-direction:column}
   .ts-jump-topbar-btn{display:flex}
-  .ts-topbar{gap:8px; padding:8px 12px}
-  .ts-timer{padding:6px 12px; gap:6px}
-  .ts-timer-lbl{display:none}
-  .ts-exam-name{display:none}
-  .ts-actions{
-    position:sticky; bottom:0; z-index:60;
-    background:var(--bg2); border-top:1px solid var(--b);
-    padding-top:14px; padding-bottom:calc(4px + env(safe-area-inset-bottom));
+
+  /* compact top bar: one row */
+  .ts-topbar{gap:8px;padding:8px 12px;flex-wrap:nowrap}
+  .ts-brand{display:none}
+  .ts-timer{padding:5px 10px;gap:5px}
+  .ts-timer-val{font-size:15px;letter-spacing:.5px}
+  .ts-timer-lbl,.ts-exam-name,.ts-fs-btn,.ts-pause-lbl{display:none}
+  .ts-top-actions{gap:6px;margin-left:auto}
+  .ts-icon-btn{width:32px;height:32px}
+  .ts-lang-btn{padding:5px 8px}
+  .ts-review-badge{padding:5px 10px;font-size:10px}
+
+  /* compact section tabs */
+  .ts-section-tabs{padding:6px 10px;gap:6px}
+  .ts-section-tab{padding:6px 10px;font-size:11px;gap:6px}
+
+  /* main area */
+  .ts-main{padding:10px 12px}
+  .ts-main-live{overflow:hidden}
+  .ts-q-header{margin-bottom:8px;gap:6px}
+  .ts-q-number{font-size:1.2rem}
+  .ts-q-marks{gap:8px}
+  .ts-bookmark-btn{width:32px;height:32px;font-size:14px}
+
+  .ts-q-card{padding:12px;margin-bottom:8px;border-radius:12px}
+  .ts-main-live .ts-q-card{flex:1;min-height:0;display:flex;flex-direction:column}
+  .ts-main-live .ts-q-scroll{
+    flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding-bottom:8px;
   }
+  .ts-q-text{font-size:14px;line-height:1.65;margin-bottom:8px}
+  .ts-main-live .ts-options{
+    flex-shrink:0;max-height:52vh;max-height:52dvh;overflow-y:auto;
+    gap:6px;padding-top:10px;border-top:1px solid var(--b);
+  }
+  .ts-options{gap:6px}
+  .ts-option{padding:9px 12px;gap:10px}
+  .ts-option-radio{width:20px;height:20px}
+  .ts-option-radio-fill{width:10px;height:10px}
+  .ts-option-text{font-size:13.5px;line-height:1.5}
+  .ts-q-image-wrap img{max-height:32vh;max-height:32dvh}
+  .ts-option-img-wrap img{max-height:64px}
+
+  /* action bar: ONE row, always on screen */
+  .ts-actions{
+    flex-wrap:nowrap;gap:6px;flex-shrink:0;
+    padding:8px 0 calc(6px + env(safe-area-inset-bottom));
+  }
+  .ts-actions-left,.ts-actions-right{flex-wrap:nowrap;gap:6px}
+  .ts-actions-left{flex:1 1 0}
+  .ts-actions-right{flex:1.25 1 0}
+  .ts-btn{padding:10px 8px;font-size:12px;flex:1;justify-content:center;white-space:nowrap}
+  .ts-lbl-full{display:none}
+  .ts-lbl-short{display:inline}
+  .ts-review-nav{padding:8px 0 calc(4px + env(safe-area-inset-bottom));flex-shrink:0}
 }
 
 /* ── MOBILE PALETTE DRAWER (bottom sheet) ── */
@@ -430,14 +490,6 @@ font-size:11px;align-items:center;border-bottom:1px solid var(--b)}
   color:var(--m); display:flex; align-items:center; justify-content:center; cursor:pointer; font-size:14px;
 }
 .ts-drawer-body{ flex:1; overflow-y:auto; padding:14px 18px 24px; }
-@media(max-width:600px){
-  .ts-topbar{padding:8px 12px}
-  .ts-main{padding:16px}
-  .ts-options{gap:8px}
-  .ts-actions{flex-direction:column;align-items:stretch}
-  .ts-actions-left,.ts-actions-right{justify-content:stretch}
-  .ts-btn{flex:1;justify-content:center}
-}
 `;
 
 const inject = () => {
@@ -446,6 +498,37 @@ const inject = () => {
   s.id = "ts-css"; s.textContent = CSS;
   document.head.appendChild(s);
 };
+
+/* ════════════════════════════════════════════════════════════════
+   LOCAL PROGRESS (survives refresh, crash, closed tab, dead battery)
+   ────────────────────────────────────────────────────────────────
+   Progress is saved in this browser every few seconds, and the moment
+   the user leaves the screen. On the next open the test comes back
+   PAUSED with a Resume button. Cleared automatically on submit.
+════════════════════════════════════════════════════════════════ */
+const PROGRESS_MAX_AGE_MS = 12 * 60 * 60 * 1000; // ignore saves older than 12h
+
+const progressKey = (candidateId, test, attemptId) =>
+  `speedmock:progress:${candidateId || "anon"}:${attemptId ?? test?.id ?? test?.testId ?? test?.testName ?? "test"}`;
+
+function loadLocalProgress(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const saved = JSON.parse(raw);
+    if (!saved || Date.now() - (saved.savedAt || 0) > PROGRESS_MAX_AGE_MS) {
+      localStorage.removeItem(key);
+      return null;
+    }
+    return saved;
+  } catch { return null; }
+}
+function saveLocalProgress(key, data) {
+  try { localStorage.setItem(key, JSON.stringify({ ...data, savedAt: Date.now() })); } catch { /* storage full / blocked */ }
+}
+function clearLocalProgress(key) {
+  try { localStorage.removeItem(key); } catch { /* ignore */ }
+}
 
 /* ════════════════════════════════════════════════════════════════
    DEMO DATA — replace with API data via props
@@ -715,18 +798,34 @@ function SubmitModal({ stats, onCancel, onConfirm, autoSubmit }) {
 }
 
 /* ════════════════════════════════════════════════════════════════
+   PAUSE MESSAGES — why the test is paused
+════════════════════════════════════════════════════════════════ */
+const PAUSE_COPY = {
+  manual:   { icon: "⏸️", title: "TEST PAUSED",
+              sub: "Your progress is saved. The timer has stopped — resume whenever you're ready to continue." },
+  away:     { icon: "📵", title: "TEST PAUSED",
+              sub: "You left the test screen (switched app, locked the phone or took a call), so we paused it. The timer is stopped and your answers are saved." },
+  offline:  { icon: "📡", title: "CONNECTION LOST",
+              sub: "Your internet dropped, so we paused the test. The timer is stopped and your answers are saved. Resume once you're back online." },
+  restored: { icon: "🔄", title: "WELCOME BACK",
+              sub: "We restored your test exactly where you left off. The timer is stopped until you press Resume." },
+};
+
+/* ════════════════════════════════════════════════════════════════
    MAIN COMPONENT
 ════════════════════════════════════════════════════════════════ */
 /**
  * Props:
  *  test: {
- *    examName, testName, durationMins, marksPerQ, negativeMarking,
+ *    id?, examName, testName, durationMins, marksPerQ, negativeMarking,
  *    sections: [{id,name,color,count}],
  *    questions: [{id, number, sectionId, text, options}]
  *  }
  *  candidate: { name, id }
  *  language: "en" | "hi"
  *  onSubmit: fn(payload) — called with final answers when test is submitted
+ *  autoPauseOnLeave: boolean (default true) — pause automatically when the
+ *      user leaves the screen (app switch, lock, call). Set false to only save.
  */
 export default function TestScreen({
   test,
@@ -735,8 +834,11 @@ export default function TestScreen({
   onLanguageChange,   // fn(lang) — called when user switches language in topbar; parent re-fetches questions
   resumeState = null, // { answers, marked, bookmarked, visited, currentQ, secondsLeft, timePerQ } — from a saved in-progress attempt
   onSubmit,
-  onPause,    // fn(payload) — called when user pauses, save progress to backend
+  onPause,    // fn(payload) — called when the test pauses (manual OR automatic); save progress to backend
   onResume,   // fn() — called when resuming
+  autoPauseOnLeave = true,
+  attemptId = null,   // makes the local save unique per attempt (so a retake never inherits an old save)
+  onProgress,         // fn(payload) — silent server auto-save every ~30s while the test runs
   // ── Review / Re-attempt ─────────────────────────────────────
   // mode="review"  → read-only, shows correct/wrong, explanations, no timer
   // mode="live"    → normal exam (default)
@@ -757,6 +859,23 @@ export default function TestScreen({
   const marksPerQ    = test?.marksPerQ ?? 2;
   const negMark      = test?.negativeMarking ?? 0.5;
 
+  /* ── RESTORE: server resumeState and/or the local save (whichever is further along) ── */
+  const storageKey = progressKey(candidate?.id, test, attemptId);
+  const [restored] = useState(() => {
+    if (isReview) return null;
+    const local  = loadLocalProgress(storageKey);
+    const server = resumeState;
+    let pick = server || local;
+    if (server && local) {
+      pick = (local.secondsLeft ?? Infinity) < (server.secondsLeft ?? Infinity) ? local : server;
+    }
+    if (!pick) return null;
+    // A save made <5s ago means the component just remounted (e.g. language switch) —
+    // continue seamlessly instead of showing the pause screen.
+    const fresh = pick === local && Date.now() - (pick.savedAt || 0) < 5000;
+    return { ...pick, _fresh: fresh };
+  });
+
   const [language, setLanguage]   = useState(initialLanguage);
 
   // Keep local display in sync if parent updates language (e.g. after re-fetch completes)
@@ -767,14 +886,20 @@ export default function TestScreen({
     onLanguageChange?.(lang);  // tells TestRunner to re-fetch questions in new language
   };
   const { theme, toggleTheme }    = useTheme(); // shared app-wide theme, not a private copy
-  const [isPaused, setIsPaused]   = useState(false);
+
+  // Restored tests always start PAUSED so the timer doesn't burn while the user gets ready
+  const [isPaused, setIsPaused]   = useState(() => !!restored && !restored._fresh && !isReview);
+  const [pauseReason, setPauseReason] = useState(() => (restored && !restored._fresh && !isReview ? "restored" : "manual"));
+  const [online, setOnline]       = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine !== false));
+  const submittedRef = useRef(false);
+
   const [currentSec, setCurrentSec] = useState(sections[0].id);
-  const [currentQ, setCurrentQ]   = useState(resumeState?.currentQ ?? 0); // index into `questions`
+  const [currentQ, setCurrentQ]   = useState(restored?.currentQ ?? 0); // index into `questions`
   const [answers, setAnswers]     = useState(() =>
-    isReview ? (reviewData?.answers || {}) : (resumeState?.answers || {})
+    isReview ? (reviewData?.answers || {}) : (restored?.answers || {})
   );      // {qId: optionIndex}
-  const [marked, setMarked]       = useState(() => new Set(resumeState?.marked || [])); // qIds marked for review
-  const [bookmarked, setBookmarked] = useState(() => new Set(resumeState?.bookmarked || [])); // qIds bookmarked for later
+  const [marked, setMarked]       = useState(() => new Set(restored?.marked || [])); // qIds marked for review
+  const [bookmarked, setBookmarked] = useState(() => new Set(restored?.bookmarked || [])); // qIds bookmarked for later
   const [bookmarkToast, setBookmarkToast] = useState(null); // "added" | "removed" | null
   const { bookmarked: persistedBookmarks, toggle: persistBookmark } = useBookmark();
 
@@ -784,7 +909,7 @@ export default function TestScreen({
   }, [persistedBookmarks]);
   const [lightboxSrc, setLightboxSrc]     = useState(null); // image URL currently zoomed, or null
   const [showPaletteDrawer, setShowPaletteDrawer] = useState(false); // mobile bottom-sheet for question palette
-  const [visited, setVisited]     = useState(() => new Set(resumeState?.visited || [questions[0]?.id]));
+  const [visited, setVisited]     = useState(() => new Set(restored?.visited || [questions[0]?.id]));
   const [showSubmit, setShowSubmit] = useState(false);
   const [autoSubmit, setAutoSubmit] = useState(false);
 
@@ -799,13 +924,13 @@ export default function TestScreen({
 
   const [sectionTimeLeft, setSectionTimeLeft] = useState(() => {
     if (!sectional) return {};
-    if (resumeState?.sectionTimeLeft) return { ...resumeState.sectionTimeLeft };
+    if (restored?.sectionTimeLeft) return { ...restored.sectionTimeLeft };
     const init = {};
     sections.forEach(s => { init[s.id] = sectionSecs; });
     return init;
   });
   const [lockedSections, setLockedSections] = useState(
-    () => new Set(resumeState?.lockedSections || [])
+    () => new Set(restored?.lockedSections || [])
   );
 
   // tick down the CURRENT section's own countdown
@@ -845,7 +970,7 @@ export default function TestScreen({
      Tracks how long the user spends on each question (in seconds)
      so TestResult.jsx can show a per-section time breakdown.
      Paused time is excluded automatically. Resumes from saved totals. */
-  const timePerQRef = useRef(resumeState?.timePerQ ? { ...resumeState.timePerQ } : {});
+  const timePerQRef = useRef(restored?.timePerQ ? { ...restored.timePerQ } : {});
   const lastSwitchRef = useRef(Date.now());
 
   // every time the question changes (or pause state changes),
@@ -875,6 +1000,17 @@ export default function TestScreen({
     if (question) setCurrentSec(question.sectionId);
   }, [question]);
 
+  // mobile: keep the active section tab in view, and start each question scrolled to its top
+  const tabsRef = useRef(null);
+  const qScrollRef = useRef(null);
+  useEffect(() => {
+    tabsRef.current?.querySelector(".ts-section-tab.active")
+      ?.scrollIntoView?.({ inline: "center", block: "nearest", behavior: "smooth" });
+  }, [currentSec]);
+  useEffect(() => {
+    if (qScrollRef.current) qScrollRef.current.scrollTop = 0;
+  }, [currentQ]);
+
   // Theme is applied to <html> by ThemeProvider itself (context/ThemeContext.jsx) —
   // no local effect needed here, and having one caused it to fight with the
   // real theme state (this component used to keep its own separate copy).
@@ -884,11 +1020,12 @@ export default function TestScreen({
     setAutoSubmit(true);
     setShowSubmit(true);
   }, []);
-  const timer = useExamTimer(resumeState?.secondsLeft ?? durationSecs, handleExpire, isPaused);
+  const timer = useExamTimer(restored?.secondsLeft ?? durationSecs, handleExpire, isPaused);
 
   /* ── ANSWER HANDLERS ── */
   const selectOption = (qId, optIdx) => {
     if (isReview) return; // read-only in review mode
+    if (isPaused) return;
     if (sectional && lockedSections.has(question.sectionId)) return; // section time expired — read-only
     setAnswers(prev => ({ ...prev, [qId]: optIdx }));
   };
@@ -1025,25 +1162,119 @@ export default function TestScreen({
     };
   };
 
+  /* ── LOCAL SAVE (does not touch timers, safe to call any time) ── */
+  const persistLocal = () => {
+    if (isReview || submittedRef.current) return;
+    const times = { ...timePerQRef.current };
+    if (!isPaused && question) {
+      times[question.id] = (times[question.id] || 0) + Math.round((Date.now() - lastSwitchRef.current) / 1000);
+    }
+    saveLocalProgress(storageKey, {
+      answers,
+      marked: Array.from(marked),
+      bookmarked: Array.from(bookmarked),
+      visited: Array.from(visited),
+      currentQ,
+      timePerQ: times,
+      secondsLeft: timer.secondsLeft,
+      ...(sectional ? { sectionTimeLeft, lockedSections: Array.from(lockedSections) } : {}),
+    });
+  };
+
   /* ── PAUSE / RESUME ── */
-  const handlePause = () => {
+  const handlePause = (reason = "manual") => {
+    if (isPaused || isReview || submittedRef.current) return;
+    persistLocal();                 // local copy first — works even with no internet
+    setPauseReason(reason);
     setIsPaused(true);
-    onPause?.(buildPayload()); // save progress to backend so user can resume on any device
+    try {
+      const r = onPause?.(buildPayload()); // also save to backend so user can resume on any device
+      if (r && typeof r.catch === "function") r.catch(() => {});
+    } catch { /* backend save failed — local copy is still safe */ }
   };
   const handleResume = () => {
     setIsPaused(false);
-    onResume?.();
+    setPauseReason("manual");
+    try { onResume?.(); } catch { /* ignore */ }
   };
+
+  /* ── AUTO-SAVE + AUTO-PAUSE ON INTERRUPTION ──────────────────
+     Always points at the latest closures so the long-lived listeners
+     below never use stale state. */
+  const lastServerSaveRef = useRef(Date.now());
+  const syncProgress = () => {
+    if (!onProgress || isPaused || isReview || submittedRef.current) return;
+    if (Date.now() - lastServerSaveRef.current < 30000) return;
+    lastServerSaveRef.current = Date.now();
+    try {
+      const r = onProgress(buildPayload());
+      if (r && typeof r.catch === "function") r.catch(() => {});
+    } catch { /* ignore — local copy is the safety net */ }
+  };
+
+  const latestRef = useRef({});
+  latestRef.current = { persist: persistLocal, pause: handlePause, sync: syncProgress };
+
+  // save whenever the user's work changes
+  useEffect(() => { persistLocal(); }, [answers, marked, bookmarked, currentQ]); // eslint-disable-line
+
+  // …and every 3s while the test is running (keeps the timer value fresh)
+  useEffect(() => {
+    if (isReview || isPaused) return;
+    const id = setInterval(() => {
+      latestRef.current.persist();
+      latestRef.current.sync();
+    }, 3000);
+    return () => clearInterval(id);
+  }, [isReview, isPaused]);
+
+  // interruption listeners
+  useEffect(() => {
+    if (isReview) return;
+
+    const onVisibility = () => {
+      if (document.visibilityState !== "hidden") return;
+      if (autoPauseOnLeave) latestRef.current.pause("away"); // app switch / lock screen / call
+      else latestRef.current.persist();
+    };
+    const onLeave   = () => latestRef.current.persist();      // refresh, close tab, swipe app away
+    const onOffline = () => { setOnline(false); latestRef.current.pause("offline"); };
+    const onOnline  = () => setOnline(true);
+
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", onLeave);
+    window.addEventListener("beforeunload", onLeave);
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", onLeave);
+      window.removeEventListener("beforeunload", onLeave);
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [isReview, autoPauseOnLeave]);
 
   /* ── FINAL SUBMIT ── */
   const handleFinalSubmit = () => {
-    onSubmit?.(buildPayload());
+    const payload = buildPayload();
+    submittedRef.current = true;
+    // Keep the local save until the parent confirms the submit worked.
+    // If onSubmit returns a promise resolving to false (failed), keep it.
+    Promise.resolve(onSubmit?.(payload)).then(
+      (ok) => {
+        if (ok === false) submittedRef.current = false;
+        else clearLocalProgress(storageKey);
+      },
+      () => { submittedRef.current = false; }
+    );
   };
 
   if (!question) return null;
 
   const prevLocked = sectional && currentQ > 0 && lockedSections.has(questions[currentQ - 1]?.sectionId);
   const nextLocked = sectional && currentQ < questions.length - 1 && lockedSections.has(questions[currentQ + 1]?.sectionId);
+  const pauseCopy = PAUSE_COPY[pauseReason] || PAUSE_COPY.manual;
 
   /* ── PALETTE BODY — shared between desktop sidebar and mobile drawer ── */
   const renderPaletteBody = (closeAfterJump = false) => (
@@ -1143,11 +1374,9 @@ export default function TestScreen({
         )}
 
         <div className="ts-top-actions">
-          {!isReview && (
-            <button className="ts-jump-topbar-btn" onClick={() => setShowPaletteDrawer(true)}>
-              🧭 <span className="ts-jump-topbar-count">{question.number}/{questions.length}</span>
-            </button>
-          )}
+          <button className="ts-jump-topbar-btn" onClick={() => setShowPaletteDrawer(true)}>
+            🧭 <span className="ts-jump-topbar-count">{question.number}/{questions.length}</span>
+          </button>
           <div className="ts-lang-pill">
             <button className={`ts-lang-btn${language==="en"?" active":""}`} onClick={()=>handleLangSwitch("en")}>EN</button>
             <button className={`ts-lang-btn${language==="hi"?" active":""}`} onClick={()=>handleLangSwitch("hi")}>हि</button>
@@ -1156,17 +1385,17 @@ export default function TestScreen({
             onClick={toggleTheme}>
             {theme === "dark" ? "🌙" : "☀️"}
           </div>
-          <div className="ts-icon-btn" title="Fullscreen" onClick={() => document.documentElement.requestFullscreen?.()}>⛶</div>
+          <div className="ts-icon-btn ts-fs-btn" title="Fullscreen" onClick={() => document.documentElement.requestFullscreen?.()}>⛶</div>
           {!isReview && (
-            <button className="ts-btn ts-btn-clear" style={{ padding: "8px 16px" }} onClick={handlePause}>
-              ⏸ Pause
+            <button className="ts-btn ts-btn-clear" style={{ padding: "8px 14px" }} onClick={() => handlePause("manual")}>
+              ⏸<span className="ts-pause-lbl"> Pause</span>
             </button>
           )}
         </div>
       </div>
 
       {/* ── SECTION TABS ── */}
-      <div className="ts-section-tabs">
+      <div className="ts-section-tabs" ref={tabsRef}>
         {sections.map(sec => {
           const secStats = stats.bySection.find(s => s.id === sec.id);
           const isLocked = sectional && lockedSections.has(sec.id);
@@ -1195,7 +1424,7 @@ export default function TestScreen({
       <div className="ts-body">
 
         {/* ── MAIN ── */}
-        <div className="ts-main">
+        <div className={`ts-main${isReview ? "" : " ts-main-live"}`}>
 
           <div className="ts-q-header">
             <div className="ts-q-number">
@@ -1217,7 +1446,18 @@ export default function TestScreen({
           </div>
 
           <div className="ts-q-card">
-            <QuestionContent question={question} onZoom={setLightboxSrc} />
+            {/* question: scrolls inside its own box on phones, options stay pinned below */}
+            <div className="ts-q-scroll" ref={qScrollRef}>
+              <QuestionContent question={question} onZoom={setLightboxSrc} />
+
+              {/* Explanation — always visible in review mode */}
+              {isReview && question.explanation && (
+                <div className="ts-explanation">
+                  <div className="ts-explanation-label">Explanation</div>
+                  <div className="ts-explanation-text">{question.explanation}</div>
+                </div>
+              )}
+            </div>
 
             <div className="ts-options">
               {question.options.map((opt, i) => {
@@ -1248,39 +1488,38 @@ export default function TestScreen({
                 );
               })}
             </div>
-
-            {/* Explanation — always visible in review mode */}
-            {isReview && question.explanation && (
-              <div className="ts-explanation">
-                <div className="ts-explanation-label">Explanation</div>
-                <div className="ts-explanation-text">{question.explanation}</div>
-              </div>
-            )}
           </div>
 
           {/* ── ACTION BAR ── */}
           {isReview ? (
             <div className="ts-review-nav">
-              <button className="ts-back-link" onClick={onBack}>← Back to History</button>
+              <button className="ts-back-link" onClick={onBack}>← Back<span className="ts-lbl-full"> to History</span></button>
               <div style={{ display:"flex", gap:10 }}>
-                <button className="ts-btn ts-btn-nav" disabled={currentQ===0} onClick={()=>goToQuestion(currentQ-1)}>← Previous</button>
+                <button className="ts-btn ts-btn-nav" disabled={currentQ===0} onClick={()=>goToQuestion(currentQ-1)}>← <span className="ts-lbl-full">Previous</span><span className="ts-lbl-short">Prev</span></button>
                 <button className="ts-btn ts-btn-nav" disabled={currentQ===questions.length-1} onClick={()=>goToQuestion(currentQ+1)}>Next →</button>
               </div>
             </div>
           ) : (
             <div className="ts-actions">
               <div className="ts-actions-left">
-                <button className="ts-btn ts-btn-clear" onClick={clearResponse}>✕ Clear Response</button>
+                <button className="ts-btn ts-btn-clear" onClick={clearResponse}>
+                  ✕ <span className="ts-lbl-full">Clear Response</span><span className="ts-lbl-short">Clear</span>
+                </button>
                 <button className="ts-btn ts-btn-mark" onClick={markAndNext}>
-                  {marked.has(question.id) ? "🔖 Unmark" : "🔖 Mark for Review"} & Next
+                  🔖 <span className="ts-lbl-full">{marked.has(question.id) ? "Unmark" : "Mark for Review"} & Next</span>
+                  <span className="ts-lbl-short">{marked.has(question.id) ? "Unmark" : "Mark"}</span>
                 </button>
               </div>
               <div className="ts-actions-right">
-                <button className="ts-btn ts-btn-nav" disabled={currentQ===0 || prevLocked} onClick={()=>goToQuestion(currentQ-1)}>← Previous</button>
+                <button className="ts-btn ts-btn-nav" disabled={currentQ===0 || prevLocked} onClick={()=>goToQuestion(currentQ-1)}>
+                  ←<span className="ts-lbl-full"> Previous</span>
+                </button>
                 {currentQ < questions.length - 1 ? (
                   <button className="ts-btn ts-btn-save" disabled={nextLocked} onClick={saveAndNext}>Save & Next →</button>
                 ) : (
-                  <button className="ts-btn ts-btn-save" onClick={() => setShowSubmit(true)}>Save & Finish 🏁</button>
+                  <button className="ts-btn ts-btn-save" onClick={() => setShowSubmit(true)}>
+                    <span className="ts-lbl-full">Save & Finish 🏁</span><span className="ts-lbl-short">Finish 🏁</span>
+                  </button>
                 )}
               </div>
             </div>
@@ -1332,6 +1571,12 @@ export default function TestScreen({
         </div>
         <div className="ts-drawer-body">
           {renderPaletteBody(true)}
+          {!isReview && (
+            <button className="ts-submit-btn" style={{ marginTop: 16 }}
+              onClick={() => { setShowPaletteDrawer(false); setShowSubmit(true); }}>
+              📤 Submit Test
+            </button>
+          )}
         </div>
       </div>
 
@@ -1346,19 +1591,16 @@ export default function TestScreen({
       )}
 
       {/* ── PAUSE OVERLAY ── */}
-      {isPaused && (
+      {isPaused && !isReview && (
         <div className="ts-pause-overlay">
           <div className="ts-pause-card">
-            <div className="ts-pause-icon">⏸️</div>
-            <div className="ts-pause-title">TEST PAUSED</div>
-            <div className="ts-pause-sub">
-              Your progress is saved. The timer has stopped —
-              resume whenever you're ready to continue.
-            </div>
+            <div className="ts-pause-icon">{pauseCopy.icon}</div>
+            <div className="ts-pause-title">{pauseCopy.title}</div>
+            <div className="ts-pause-sub">{pauseCopy.sub}</div>
             <div className="ts-pause-time">⏱️ {timer.display} remaining</div>
             <div className="ts-pause-btns">
-              <button className="ts-btn ts-btn-save" onClick={handleResume}>
-                ▶ Resume Test
+              <button className="ts-btn ts-btn-save" onClick={handleResume} disabled={!online}>
+                {online ? "▶ Resume Test" : "📡 Waiting for connection…"}
               </button>
               <button className="ts-btn ts-btn-clear" onClick={() => setShowSubmit(true)}>
                 📤 Submit Now Instead
