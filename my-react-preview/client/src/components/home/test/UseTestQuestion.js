@@ -50,6 +50,48 @@ const GD_EXAM_UUID = "ad11c111-d4dd-4e43-973b-bc12f53fc6e1";
 const GD_ENGLISH_SUBJECT_ID = "9df3e91f-baf9-47ea-8d33-76dd06f4568b";
 const GD_HINDI_SUBJECT_ID   = "9ecf9a71-faff-46fa-8e53-5e1b2ead83ec";
 
+/* ────────────────────────────────────────────────────────────────
+   loadSavedState — reads a paused/in-progress snapshot BACK from the
+   backend (Redis). savePauseState() writes it via pauseAttempt(), but
+   nothing ever read it back, so existingAttempt.saved_state was always
+   undefined and "resume" always started a blank test.
+
+   ► WIRING NEEDED: this looks for a read function exported by
+     services/testApi.js under one of the names below. If yours is named
+     differently (or doesn't exist yet), add it there and put its name in
+     this list — until then this safely returns null and TestScreen falls
+     back to its own browser-side backup.
+──────────────────────────────────────────────────────────────── */
+const SAVED_STATE_LOADER_NAMES = ["resumeAttempt", "fetchPausedState", "getPausedAttempt", "getAttemptState"];
+
+// A "resume" endpoint may consume the snapshot when it reads it, and
+// fetchAll() runs again on every language switch / retry — so remember
+// what we already loaded for each attempt instead of asking twice.
+const savedStateCache = new Map();
+
+function unwrapSavedState(r) {
+  if (!r) return null;
+  if (typeof r === "string") {
+    try { return unwrapSavedState(JSON.parse(r)); } catch { return null; }
+  }
+  if (r.answers || r.currentQ !== undefined || r.secondsLeft !== undefined) return r;
+  return unwrapSavedState(r.payload ?? r.state ?? r.savedState ?? r.saved_state ?? r.progress ?? r.data ?? null);
+}
+
+async function loadSavedState(attemptId) {
+  if (savedStateCache.has(attemptId)) return savedStateCache.get(attemptId);
+  try {
+    const api = await import("../../../services/testApi");
+    const name = SAVED_STATE_LOADER_NAMES.find(n => typeof api[n] === "function");
+    if (!name) return null;
+    const state = unwrapSavedState(await api[name](attemptId));
+    if (state) savedStateCache.set(attemptId, state); // never cache a miss
+    return state;
+  } catch {
+    return null; // offline / not found — non-fatal
+  }
+}
+
 export function useTestQuestions(testId, userId, testType = "pyq", language = "en") {
   const cfg = TYPE_CFG[testType] || TYPE_CFG.pyq;
 
@@ -214,7 +256,7 @@ export function useTestQuestions(testId, userId, testType = "pyq", language = "e
       if (userId) {
         const { data: attempt } = await supabase
           .from("user_test_attempts")
-          .select("id, attempted_questions, completed_at")
+          .select("id, attempted_questions, completed_at, started_at")
           .eq("user_id", userId)
           .eq("test_id", testId)
           .eq("test_type", ATTEMPT_TYPE[testType] || "PYQ")
@@ -222,12 +264,20 @@ export function useTestQuestions(testId, userId, testType = "pyq", language = "e
           .order("started_at", { ascending: false })
           .limit(1)
           .maybeSingle();
-        setExisting(attempt || null);
+
+        if (attempt) {
+          // Bring the saved snapshot (answers, timer, position) back from
+          // the server so TestRunner can pass it to TestScreen as resumeState.
+          const saved_state = await loadSavedState(attempt.id);
+          setExisting({ ...attempt, saved_state });
+        } else {
+          setExisting(null);
+        }
       } else {
         setExisting(null);
       }
     } catch (err) {
-      
+
       setError(err.message);
     } finally {
       setLoading(false);
@@ -278,18 +328,27 @@ export async function createAttempt({
  * (which stores it in Redis). user_test_attempts has no saved_state /
  * progress_pct / status columns — those don't exist in the schema.
  * We update attempted_questions so the progress ring still shows on cards.
+ *
+ * The Redis save is the one that matters for resuming, so it runs in
+ * parallel and is NEVER blocked by the progress-ring update failing
+ * (previously a failed Supabase update threw first and the snapshot was
+ * never saved at all).
  */
 export async function savePauseState({ attemptId, payload, totalQuestions }) {
-  const answeredCount = Object.keys(payload?.answers || {}).length;
+  const answeredCount = Object.values(payload?.answers || {}).filter(v => v != null).length;
 
-  // Update attempted_questions so test cards show partial progress
-  await supabase
-    .from("user_test_attempts")
-    .update({ attempted_questions: answeredCount })
-    .eq("id", attemptId);
+  const [, redisRes] = await Promise.allSettled([
+    // progress ring on test cards (best effort)
+    supabase
+      .from("user_test_attempts")
+      .update({ attempted_questions: answeredCount })
+      .eq("id", attemptId),
+    // full snapshot to Redis via backend (must succeed)
+    pauseAttempt(attemptId, payload),
+  ]);
 
-  // Persist full state to Redis via backend
-  return pauseAttempt(attemptId, payload);
+  if (redisRes.status === "rejected") throw redisRes.reason;
+  return redisRes.value;
 }
 
 
