@@ -1,4 +1,5 @@
 // SubjectsPage.jsx
+import { useCallback } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useSubjects } from "../../services/usePractice";
 import { usePqTheme, PqThemeToggle } from "../../services/usePqTheme";
@@ -10,8 +11,10 @@ export default function SubjectsPage() {
   const { subjects, loading, error } = useSubjects(examId);
   const [theme, setTheme] = usePqTheme();
 
+  const openSubject = useCallback((code) => navigate(`/practice/${examId}/${code}`), [navigate, examId]);
+
   if (loading) return <div className="pq-loading">Loading subjects…</div>;
-  if (error)   return <div className="pq-error">Couldn't load subjects: {error}</div>;
+  if (error) return <div className="pq-error">Couldn't load subjects: {error}</div>;
 
   return (
     <div className="pq-page" data-pqtheme={theme}>
@@ -39,11 +42,14 @@ export default function SubjectsPage() {
               <div
                 key={s.id}
                 className="pq-ticket"
-                style={{ "--accent": s.color || "rgba(217,70,239,.5)", animationDelay: `${i * 0.05}s` }}
-                onClick={() => navigate(`/practice/${examId}/${s.code}`)}
+                role="button"
+                tabIndex={0}
+                style={{ "--accent": s.color || "rgba(217,70,239,.5)", animationDelay: `${Math.min(i, 12) * 0.05}s` }}
+                onClick={() => openSubject(s.code)}
+                onKeyDown={(e) => e.key === "Enter" && openSubject(s.code)}
               >
                 <div className="pq-ticket-top">
-                  <span className="pq-ticket-icon">{s.icon}</span>
+                  <span className="pq-ticket-icon">{s.icon || "📘"}</span>
                   <span className="pq-ticket-count">{s.question_count}<small>Qs</small></span>
                 </div>
                 <div className="pq-ticket-name">{s.name}</div>
