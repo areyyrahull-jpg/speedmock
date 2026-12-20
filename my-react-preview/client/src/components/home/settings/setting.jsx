@@ -1,551 +1,537 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useMemo, useId, memo } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../../context/AuthContext";
-import {useTheme} from "../../../context/ThemeContext";
 
 const API = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
+const TOKEN_KEY = "speedmock_auth_token";
+const DEVICE_KEY = "speedmock_device_id";
 
-/* ─── SECTION HEADER ─────────────────────────────────────────────── */
-function SectionHeader({ icon, title, desc }) {
+const TABS = [
+  { id: "account",  label: "Account",  icon: "👤" },
+  { id: "security", label: "Security", icon: "🔒" },
+  { id: "devices",  label: "Devices",  icon: "📱" },
+];
+
+/* ─── helpers ─── */
+async function api(path, { method = "GET", body, signal } = {}) {
+  const res = await fetch(`${API}${path}`, {
+    method,
+    signal,
+    headers: {
+      ...(body && { "Content-Type": "application/json" }),
+      Authorization: `Bearer ${localStorage.getItem(TOKEN_KEY)}`,
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.success === false) throw new Error(data.error || "Something went wrong");
+  return data;
+}
+
+function formatTime(ts) {
+  if (!ts) return "Unknown";
+  const diff = Math.floor((Date.now() - new Date(ts)) / 60000);
+  if (diff < 1) return "Just now";
+  if (diff < 60) return `${diff} min ago`;
+  if (diff < 1440) return `${Math.floor(diff / 60)} hrs ago`;
+  return new Date(ts).toLocaleDateString("en-IN");
+}
+
+function strengthOf(p) {
+  if (p.length < 6) return { label: "Weak", color: "#ef4444", width: "33%" };
+  if (p.length < 10) return { label: "Medium", color: "#ffa726", width: "66%" };
+  return { label: "Strong", color: "#22c55e", width: "100%" };
+}
+
+/* ─── small components ─── */
+const SectionHeader = memo(function SectionHeader({ icon, title, desc }) {
   return (
-    <div style={{ marginBottom:20 }}>
-      <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom:6 }}>
-        <div style={{ width:34, height:34, borderRadius:9, background:"rgba(233,30,140,0.1)", border:"1px solid rgba(233,30,140,0.22)", display:"flex", alignItems:"center", justifyContent:"center", fontSize:"1rem", flexShrink:0 }}>
-          {icon}
+    <div className="st-sec">
+      <div className="st-sec-row">
+        <div className="st-sec-icon">{icon}</div>
+        <h2 className="st-sec-title">{title}</h2>
+      </div>
+      {desc && <p className="st-sec-desc">{desc}</p>}
+    </div>
+  );
+});
+
+const SettingInput = memo(function SettingInput({ label, suffix, ...props }) {
+  const id = useId();
+  return (
+    <div className="st-field">
+      <label htmlFor={id} className="st-label">{label}</label>
+      <div className={`st-input-wrap${props.disabled ? " is-disabled" : ""}`}>
+        <input id={id} className="st-input" {...props} />
+        {suffix && <span className="st-suffix">{suffix}</span>}
+      </div>
+    </div>
+  );
+});
+
+const Card = ({ children }) => <section className="st-card">{children}</section>;
+
+const DeviceCard = memo(function DeviceCard({ d, onLogout }) {
+  const active = d.lastActive === "Active now";
+  return (
+    <div className={`st-device${d.isCurrentDevice ? " current" : ""}`}>
+      <div className="st-device-icon">{d.icon}</div>
+      <div className="st-device-info">
+        <div className="st-device-name">
+          <span className="st-ellipsis">{d.name}</span>
+          {d.isCurrentDevice && <span className="st-badge">This device</span>}
         </div>
-        <div style={{ fontFamily:"'Bebas Neue',sans-serif", fontSize:"1.15rem", letterSpacing:"2px", color:"#fff" }}>{title}</div>
+        <div className="st-device-meta">📍 {d.location} · 🕐 {d.loginTime}</div>
+        <div className="st-device-active" style={{ color: active ? "#22c55e" : undefined }}>
+          {active ? "🟢" : "⚪"} {d.lastActive}
+        </div>
       </div>
-      {desc && <div style={{ fontSize:"0.78rem", color:"#7a7a90", lineHeight:1.55, paddingLeft:44 }}>{desc}</div>}
+      {!d.isCurrentDevice && (
+        <button className="st-btn st-btn-danger st-device-btn" onClick={() => onLogout(d)}>Log out</button>
+      )}
     </div>
   );
-}
+});
 
-/* ─── TOGGLE ─────────────────────────────────────────────────────── */
-function Toggle({ value, onChange, color = "#e91e8c" }) {
-  return (
-    <div onClick={() => onChange(!value)}
-      style={{ width:46, height:26, borderRadius:50, background: value ? color : "#32323f",
-        border: `1.5px solid ${value ? color : "#32323f"}`,
-        cursor:"pointer", position:"relative", transition:"all 0.22s",
-        boxShadow: value ? `0 0 10px ${color}55` : "none", flexShrink:0 }}>
-      <div style={{ width:18, height:18, borderRadius:"50%", background:"#fff",
-        position:"absolute", top:"50%", transform:"translateY(-50%)",
-        left: value ? "calc(100% - 22px)" : "3px", transition:"left 0.22s",
-        boxShadow:"0 1px 4px rgba(0,0,0,0.3)" }}/>
-    </div>
-  );
-}
-
-/* ─── INPUT FIELD ────────────────────────────────────────────────── */
-function SettingInput({ label, type="text", value, onChange, placeholder, disabled, suffix }) {
-  const [focused, setFocused] = useState(false);
-  return (
-    <div style={{ marginBottom:14 }}>
-      <label style={{ display:"block", fontSize:"0.68rem", fontWeight:700, letterSpacing:"1.5px", textTransform:"uppercase", color:"#7a7a90", marginBottom:7 }}>{label}</label>
-      <div style={{ display:"flex", alignItems:"center", background:disabled?"#1a1a22":"#1e1e28",
-        border:`1.5px solid ${focused?"#e91e8c":"#32323f"}`, borderRadius:11,
-        overflow:"hidden", transition:"border-color 0.2s, box-shadow 0.2s",
-        boxShadow: focused ? "0 0 0 3px rgba(233,30,140,0.1)" : "none" }}>
-        <input type={type} value={value} onChange={onChange} placeholder={placeholder} disabled={disabled}
-          style={{ flex:1, background:"transparent", border:"none", outline:"none", color: disabled?"#7a7a90":"#fff", fontFamily:"'Outfit',sans-serif", fontSize:"0.9rem", fontWeight:500, padding:"11px 14px", height:46 }}
-          onFocus={()=>setFocused(true)} onBlur={()=>setFocused(false)}/>
-        {suffix && <span style={{ padding:"0 14px", fontSize:"0.75rem", color:"#7a7a90", fontWeight:600 }}>{suffix}</span>}
-      </div>
-    </div>
-  );
-}
-
-/* ─── CARD WRAPPER ───────────────────────────────────────────────── */
-function SettingCard({ children, style }) {
-  return (
-    <div style={{ background:"#18181f", border:"1px solid #32323f", borderRadius:18,
-      padding:"24px 22px", marginBottom:14, transition:"border-color 0.2s", ...style }}>
-      {children}
-    </div>
-  );
-}
-
-/* ─── MAIN ───────────────────────────────────────────────────────── */
-export default function Settings({ onBack }) {
-  const [activeTab, setActiveTab] = useState("account");
+/* ─── main ─── */
+export default function Settings() {
   const navigate = useNavigate();
-  const { theme } = useTheme();
   const { user: authUser } = useAuth();
 
-  /* ── user profile ── */
-  const [user, setUser]                     = useState(null);
-  const [name, setName]                     = useState("");
-  const [email, setEmail]                   = useState("");
-  const [editingProfile, setEditingProfile] = useState(false);
-  const [profileLoading, setProfileLoading] = useState(false);
-  const [profileSaved, setProfileSaved]     = useState(false);
-  const [profileError, setProfileError]     = useState("");
+  const [tab, setTab] = useState("account");
 
-  /* ── password ── */
-  const [currentPass, setCurrentPass] = useState("");
-  const [newPass, setNewPass]         = useState("");
-  const [confirmPass, setConfirmPass] = useState("");
-  const [showPasses, setShowPasses]   = useState(false);
-  const [passError, setPassError]     = useState("");
-  const [passSaved, setPassSaved]     = useState(false);
+  // profile
+  const [user, setUser] = useState(null);
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileSaved, setProfileSaved] = useState(false);
+  const [profileError, setProfileError] = useState("");
+
+  // password
+  const [pass, setPass] = useState({ current: "", next: "", confirm: "" });
+  const [showPasses, setShowPasses] = useState(false);
+  const [passError, setPassError] = useState("");
+  const [passSaved, setPassSaved] = useState(false);
   const [passLoading, setPassLoading] = useState(false);
 
-  /* ── devices ── */
-  const [devices, setDevices]               = useState([]);
+  // devices
+  const [devices, setDevices] = useState([]);
   const [devicesLoading, setDevicesLoading] = useState(false);
-  const [logoutConfirm, setLogoutConfirm]   = useState(null);
-  const [currentDeviceId, setCurrentDeviceId] = useState(null);
+  const [logoutConfirm, setLogoutConfirm] = useState(null);
 
-  /* ── Populate from AuthContext on mount (no extra fetch needed) ── */
+  const slots = user?.devicesAllowed || 0;
+  const strength = useMemo(() => strengthOf(pass.next), [pass.next]);
+
   useEffect(() => {
-    if (authUser) {
-      setUser(authUser);
-      setName(authUser.name  || "");
-      setEmail(authUser.email || "");
-    }
-    const stored = localStorage.getItem("speedmock_device_id");
-    setCurrentDeviceId(stored);
-    loadDevices();
+    if (!authUser) return;
+    setUser(authUser);
+    setName(authUser.name || "");
+    setEmail(authUser.email || "");
   }, [authUser]);
 
-  async function loadDevices() {
+  // load sessions once (and abort on unmount)
+  useEffect(() => {
+    if (!localStorage.getItem(TOKEN_KEY)) return;
+    const ctrl = new AbortController();
     setDevicesLoading(true);
-    try {
-      const token = localStorage.getItem("speedmock_auth_token");
-      if (!token) return;
-      const res  = await fetch(`${API}/auth/sessions`, { headers:{ Authorization:`Bearer ${token}` } });
-      const data = await res.json();
-      if (data.success) {
-        const stored = localStorage.getItem("speedmock_device_id");
-        setCurrentDeviceId(stored);
-        setDevices(Object.entries(data.sessions || {}).map(([id, info]) => ({
-          id,
-          name:            info.deviceName || "Unknown Device",
-          icon:            info.deviceType === "mobile" ? "📱" : "🖥️",
-          location:        info.location   || "India",
-          lastActive:      id === stored ? "Active now" : formatTime(info.lastActive),
-          isCurrentDevice: id === stored,
-          loginTime:       formatTime(info.createdAt),
-        })));
-      }
-    } catch (err) {  }
-    finally { setDevicesLoading(false); }
-  }
+    api("/auth/sessions", { signal: ctrl.signal })
+      .then((data) => {
+        const current = localStorage.getItem(DEVICE_KEY);
+        setDevices(
+          Object.entries(data.sessions || {}).map(([id, info]) => ({
+            id,
+            name: info.deviceName || "Unknown Device",
+            icon: info.deviceType === "mobile" ? "📱" : "🖥️",
+            location: info.location || "India",
+            lastActive: id === current ? "Active now" : formatTime(info.lastActive),
+            isCurrentDevice: id === current,
+            loginTime: formatTime(info.createdAt),
+          }))
+        );
+      })
+      .catch(() => {})
+      .finally(() => !ctrl.signal.aborted && setDevicesLoading(false));
+    return () => ctrl.abort();
+  }, []);
 
-  function formatTime(ts) {
-    if (!ts) return "Unknown";
-    const diff = Math.floor((Date.now() - new Date(ts)) / 60000);
-    if (diff < 1)    return "Just now";
-    if (diff < 60)   return `${diff} min ago`;
-    if (diff < 1440) return `${Math.floor(diff/60)} hrs ago`;
-    return new Date(ts).toLocaleDateString("en-IN");
-  }
+  // auto-hide success states
+  useEffect(() => {
+    if (!profileSaved) return;
+    const t = setTimeout(() => setProfileSaved(false), 2500);
+    return () => clearTimeout(t);
+  }, [profileSaved]);
+  useEffect(() => {
+    if (!passSaved) return;
+    const t = setTimeout(() => setPassSaved(false), 2500);
+    return () => clearTimeout(t);
+  }, [passSaved]);
 
-  async function saveProfile() {
-    if (!name.trim()) { setProfileError("Name cannot be empty"); return; }
-    setProfileLoading(true); setProfileError("");
+  const saveProfile = useCallback(async () => {
+    if (!name.trim()) return setProfileError("Name cannot be empty");
+    setProfileLoading(true);
+    setProfileError("");
     try {
-      const token = localStorage.getItem("speedmock_auth_token");
-      const res   = await fetch(`${API}/auth/profile`, {
-        method: "PUT",
-        headers:{ "Content-Type":"application/json", Authorization:`Bearer ${token}` },
-        body:   JSON.stringify({ name: name.trim(), email: email.trim() || null }),
-      });
-      const data = await res.json();
-      if (!data.success) throw new Error(data.error);
-      setEditingProfile(false);
+      await api("/auth/profile", { method: "PUT", body: { name: name.trim(), email: email.trim() || null } });
+      setUser((u) => ({ ...u, name: name.trim(), email: email.trim() }));
+      setEditing(false);
       setProfileSaved(true);
-      setTimeout(() => setProfileSaved(false), 2500);
-    } catch (err) { setProfileError(err.message); }
-    finally { setProfileLoading(false); }
-  }
+    } catch (err) {
+      setProfileError(err.message);
+    } finally {
+      setProfileLoading(false);
+    }
+  }, [name, email]);
 
-  async function changePassword() {
-    if (!currentPass)            { setPassError("Enter your current password"); return; }
-    if (newPass.length < 8)      { setPassError("New password must be at least 8 characters"); return; }
-    if (newPass !== confirmPass)  { setPassError("Passwords do not match"); return; }
-    setPassLoading(true); setPassError("");
+  const cancelEdit = useCallback(() => {
+    setName(user?.name || "");
+    setEmail(user?.email || "");
+    setProfileError("");
+    setEditing(false);
+  }, [user]);
+
+  const changePassword = useCallback(async () => {
+    if (!pass.current) return setPassError("Enter your current password");
+    if (pass.next.length < 8) return setPassError("New password must be at least 8 characters");
+    if (pass.next !== pass.confirm) return setPassError("Passwords do not match");
+    setPassLoading(true);
+    setPassError("");
     try {
-      const token = localStorage.getItem("speedmock_auth_token");
-      const res   = await fetch(`${API}/auth/change-password`, {
+      await api("/auth/change-password", {
         method: "POST",
-        headers:{ "Content-Type":"application/json", Authorization:`Bearer ${token}` },
-        body:   JSON.stringify({ currentPassword: currentPass, newPassword: newPass }),
+        body: { currentPassword: pass.current, newPassword: pass.next },
       });
-      const data = await res.json();
-      if (!data.success) throw new Error(data.error);
+      setPass({ current: "", next: "", confirm: "" });
       setPassSaved(true);
-      setCurrentPass(""); setNewPass(""); setConfirmPass("");
-      setTimeout(() => setPassSaved(false), 2500);
-    } catch (err) { setPassError(err.message); }
-    finally { setPassLoading(false); }
-  }
+    } catch (err) {
+      setPassError(err.message);
+    } finally {
+      setPassLoading(false);
+    }
+  }, [pass]);
 
-  async function logoutDevice(deviceId) {
+  const setPassField = (key) => (e) => {
+    const v = e.target.value;
+    setPass((p) => ({ ...p, [key]: v }));
+    setPassError("");
+  };
+
+  const logoutDevice = useCallback(async (deviceId) => {
     try {
-      const token = localStorage.getItem("speedmock_auth_token");
-      await fetch(`${API}/auth/logout-device`, {
-        method: "POST",
-        headers:{ "Content-Type":"application/json", Authorization:`Bearer ${token}` },
-        body:   JSON.stringify({ deviceId }),
-      });
-      setDevices(prev => prev.filter(d => d.id !== deviceId));
-      setLogoutConfirm(null);
-    } catch (err) {  }
-  }
+      await api("/auth/logout-device", { method: "POST", body: { deviceId } });
+      setDevices((prev) => prev.filter((d) => d.id !== deviceId));
+    } catch {}
+    setLogoutConfirm(null);
+  }, []);
 
-  async function logoutAllOthers() {
+  const logoutAllOthers = useCallback(async () => {
     try {
-      const token = localStorage.getItem("speedmock_auth_token");
-      await fetch(`${API}/auth/logout-all`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ currentDeviceId: localStorage.getItem("speedmock_device_id") }),
-      });
-      setDevices(prev => prev.filter(d => d.isCurrentDevice));
-    } catch (err) {  }
-  }
+      await api("/auth/logout-all", { method: "POST", body: { currentDeviceId: localStorage.getItem(DEVICE_KEY) } });
+      setDevices((prev) => prev.filter((d) => d.isCurrentDevice));
+    } catch {}
+  }, []);
 
-  const tabs = [
-    { id:"account",  label:"Account",  icon:"👤" },
-    { id:"security", label:"Security", icon:"🔒" },
-    { id:"devices",  label:"Devices",  icon:"📱" },
-  ];
+  const passType = showPasses ? "text" : "password";
 
-  // (duplicate stubs removed — real async implementations above are used)
-
-  /* ── RENDER ── */
   return (
     <>
-      <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Outfit:wght@300;400;500;600;700;800&display=swap');
-        *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
-        :root{
-          --f:#e91e8c;--fb:#ff3aaa;--fd:#b5005f;
-          --g9:#0e0e12;--g8:#18181f;--g75:#1e1e28;
-          --g6:#32323f;--g4:#7a7a90;--g3:#9a9ab0;--g2:#c8c8d8;--w:#ffffff;
-        }
-        body{background:var(--g9);font-family:'Outfit',sans-serif;}
-        @keyframes fadeUp{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:translateY(0)}}
-        @keyframes slideIn{from{opacity:0;transform:translateX(16px)}to{opacity:1;transform:translateX(0)}}
-        @keyframes popIn{from{opacity:0;transform:scale(0.94)}to{opacity:1;transform:scale(1)}}
-        @keyframes successPop{0%{transform:scale(0.9);opacity:0}60%{transform:scale(1.05)}100%{transform:scale(1);opacity:1}}
-        ::-webkit-scrollbar{width:5px}::-webkit-scrollbar-track{background:#18181f}::-webkit-scrollbar-thumb{background:#e91e8c44;border-radius:3px}
+      <style>{STYLES}</style>
 
-        .page{min-height:100vh;background:var(--g9);padding-bottom:60px;
-          background-image:radial-gradient(ellipse 60% 30% at 50% 0%,rgba(233,30,140,0.07) 0%,transparent 55%),
-            linear-gradient(rgba(233,30,140,0.018) 1px,transparent 1px),
-            linear-gradient(90deg,rgba(233,30,140,0.018) 1px,transparent 1px);
-          background-size:auto,52px 52px,52px 52px;}
-
-        .hdr{
-  padding:36px 5% 28px;
-  animation:fadeUp 0.5s ease both;
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  flex-wrap:wrap;
-  gap:12px;
-}
-        .back-btn{display:inline-flex;align-items:center;gap:6px;background:none;border:none;cursor:pointer;color:var(--g4);font-family:'Outfit',sans-serif;font-size:0.8rem;font-weight:600;padding:0;margin-bottom:16px;transition:color 0.18s;}
-        .back-btn:hover{color:var(--fb);}
-        .hdr-title{font-family:'Bebas Neue',sans-serif;font-size:clamp(2rem,5vw,3.2rem);letter-spacing:3px;color:var(--w);line-height:1;margin-bottom:6px;}
-        .hdr-sub{font-size:0.84rem;color:var(--g4);}
-
-        /* LAYOUT */
-        .layout{display:grid;grid-template-columns:220px 1fr;gap:24px;padding:0 5%;align-items:start;}
-        @media(max-width:760px){.layout{grid-template-columns:1fr;}}
-
-        /* SIDEBAR */
-        .sidebar{position:sticky;top:20px;background:var(--g8);border:1px solid var(--g6);border-radius:16px;padding:12px;display:flex;flex-direction:column;gap:3px;}
-        .sidebar-tab{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:10px;cursor:pointer;font-family:'Outfit',sans-serif;font-size:0.84rem;font-weight:600;color:var(--g4);background:none;border:none;text-align:left;transition:all 0.18s;}
-        .sidebar-tab:hover{background:rgba(233,30,140,0.06);color:var(--g2);}
-        .sidebar-tab.active{background:rgba(233,30,140,0.1);color:var(--fb);border:1px solid rgba(233,30,140,0.2);}
-        .tab-icon{font-size:1rem;}
-
-        /* USER CARD TOP */
-        .user-mini{display:flex;align-items:center;gap:10px;padding:12px;border-bottom:1px solid var(--g6);margin:-12px -12px 12px;}
-        .user-avatar{width:38px;height:38px;border-radius:50%;background:linear-gradient(135deg,var(--fb),var(--fd));display:flex;align-items:center;justify-content:center;font-family:'Bebas Neue',sans-serif;font-size:1.1rem;letter-spacing:1px;color:#fff;flex-shrink:0;}
-        .user-name{font-size:0.84rem;font-weight:700;color:var(--w);}
-        .user-plan{font-size:0.64rem;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:var(--fb);}
-
-
-/* ── DASHBOARD BUTTON ── */
-.sub-dashboard-btn{
-  display:inline-flex;align-items:center;gap:8px;
-  padding:7px 14px;border-radius:10px;border:none;
-  background:linear-gradient(135deg,var(--f),var(--fl));
-  color:#fff;font-size:11px;font-weight:700;
-  cursor:pointer;font-family:'Outfit',sans-serif;
-  transition:transform .2s ease, box-shadow .2s ease;
-  box-shadow:0 4px 16px rgba(233,30,140,.3);
-  letter-spacing:0.5px;white-space:nowrap;flex-shrink:0;
-  /* removed: position:absolute;left:10%;top:40%;transform:translateY(-50%); */
-}
-.sub-dashboard-btn:hover{
-  transform:translateY(-2px);
-  box-shadow:0 8px 24px rgba(233,30,140,.5);
-}
-.sub-dashboard-btn:active{
-  transform:translateY(-1px);
-}
-.sub-dashboard-btn-icon{
-  font-size:12px;display:flex;align-items:center;
-}
-
-
-
-        /* CONTENT */
-        .content{animation:slideIn 0.35s ease both;}
-
-        /* SAVE TOAST */
-        .toast{position:fixed;bottom:28px;left:50%;transform:translateX(-50%);background:#22c55e;color:#fff;border-radius:50px;padding:10px 24px;font-family:'Outfit',sans-serif;font-size:0.86rem;font-weight:700;z-index:100;animation:successPop 0.4s ease both;box-shadow:0 4px 20px rgba(34,197,94,0.4);white-space:nowrap;}
-
-        /* BUTTONS */
-        .btn-primary{background:linear-gradient(135deg,var(--fb),var(--fd));color:#fff;border:none;border-radius:50px;padding:10px 24px;font-family:'Outfit',sans-serif;font-size:0.86rem;font-weight:700;cursor:pointer;transition:all 0.22s;box-shadow:0 3px 16px rgba(233,30,140,0.32);}
-        .btn-primary:hover{transform:translateY(-2px);box-shadow:0 6px 22px rgba(233,30,140,0.48);}
-        .btn-secondary{background:rgba(255,255,255,0.05);color:var(--g2);border:1px solid var(--g6);border-radius:50px;padding:10px 20px;font-family:'Outfit',sans-serif;font-size:0.86rem;font-weight:600;cursor:pointer;transition:all 0.2s;}
-        .btn-secondary:hover{border-color:var(--f);color:var(--fb);}
-        .btn-danger{background:rgba(239,68,68,0.1);color:#ef4444;border:1px solid rgba(239,68,68,0.3);border-radius:50px;padding:8px 18px;font-family:'Outfit',sans-serif;font-size:0.82rem;font-weight:700;cursor:pointer;transition:all 0.2s;}
-        .btn-danger:hover{background:rgba(239,68,68,0.18);border-color:rgba(239,68,68,0.6);}
-
-        /* DEVICE CARD */
-        .device-card{display:flex;align-items:center;gap:14px;padding:16px 18px;background:#1e1e28;border:1px solid var(--g6);border-radius:14px;margin-bottom:10px;transition:all 0.2s;}
-        .device-card.current{border-color:rgba(233,30,140,0.3);background:rgba(233,30,140,0.04);}
-        .device-icon{width:44px;height:44px;border-radius:12px;background:rgba(233,30,140,0.1);border:1px solid rgba(233,30,140,0.22);display:flex;align-items:center;justify-content:center;font-size:1.3rem;flex-shrink:0;}
-        .device-name{font-size:0.88rem;font-weight:700;color:var(--w);margin-bottom:3px;}
-        .device-meta{font-size:0.72rem;color:var(--g4);}
-        .device-active{font-size:0.65rem;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;}
-
-        /* SETTING ROW */
-        .setting-row{display:flex;align-items:center;justify-content:space-between;padding:13px 0;border-bottom:1px solid #1e1e28;gap:16px;}
-        .setting-row:last-child{border-bottom:none;padding-bottom:0;}
-        .setting-label{font-size:0.86rem;font-weight:600;color:var(--g2);margin-bottom:2px;}
-        .setting-desc{font-size:0.72rem;color:var(--g4);line-height:1.5;}
-
-        /* SELECT */
-        select.slt{background:#1e1e28;border:1.5px solid var(--g6);border-radius:9px;padding:8px 12px;color:var(--g2);font-family:'Outfit',sans-serif;font-size:0.84rem;font-weight:500;outline:none;cursor:pointer;}
-        select.slt:focus{border-color:var(--f);}
-
-        /* CONFIRM MODAL */
-        .modal-overlay{position:fixed;inset:0;z-index:100;background:rgba(8,8,12,0.9);backdrop-filter:blur(12px);display:flex;align-items:center;justify-content:center;padding:20px;}
-        .modal-box{background:var(--g8);border:1px solid rgba(239,68,68,0.25);border-radius:18px;padding:28px 24px;width:100%;max-width:380px;animation:popIn 0.35s ease both;text-align:center;}
-
-        /* ERROR */
-        .err-msg{background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.22);border-radius:9px;padding:9px 13px;font-size:0.78rem;color:#fc8181;margin-bottom:14px;display:flex;align-items:center;gap:7px;}
-
-        /* PLAN CARD */
-        .plan-card{background:rgba(233,30,140,0.06);border:1px solid rgba(233,30,140,0.2);border-radius:14px;padding:16px 18px;position:relative;overflow:hidden;}
-        .plan-card::before{content:'';position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg,var(--fd),var(--fb));}
-      `}</style>
-
-      <div className="page">
-        <div className="hdr">
-          <div>
-            <h1 className="hdr-title">Settings</h1>
-            <p className="hdr-sub">Manage your account, security, devices and app preferences</p>
+      <div className="st">
+        <header className="st-hdr">
+          <div className="st-hdr-text">
+            <h1 className="st-title">Settings</h1>
+            <p className="st-sub">Manage your account, security and devices</p>
           </div>
-          <button className="sub-dashboard-btn" onClick={() => navigate("/dashboard")}>
-            <span className="sub-dashboard-btn-icon">📊</span>
-            Go to Dashboard
+          <button className="st-dash" onClick={() => navigate("/dashboard")}>
+            <span aria-hidden>📊</span> Dashboard
           </button>
-        </div>
+        </header>
 
-        <div className="layout">
-
-          {/* ── SIDEBAR ── */}
-          <div className="sidebar">
-            {/* user mini */}
-            <div className="user-mini">
-              <div className="user-avatar">{user?.name?.charAt(0) ?? "?"}</div>
-              <div>
-                <div className="user-name">{user?.name ?? "Loading..."}</div>
-                <div className="user-plan">⚡ {user?.plan ?? "—"} Plan</div>
+        <div className="st-layout">
+          {/* SIDEBAR / TABS */}
+          <aside className="st-sidebar">
+            <div className="st-user">
+              <div className="st-avatar">{user?.name?.charAt(0)?.toUpperCase() ?? "?"}</div>
+              <div className="st-user-info">
+                <div className="st-user-name st-ellipsis">{user?.name ?? "Loading..."}</div>
+                <div className="st-user-plan">⚡ {user?.plan ?? "—"} Plan</div>
               </div>
             </div>
+            <nav className="st-tabs" role="tablist">
+              {TABS.map((t) => (
+                <button
+                  key={t.id}
+                  role="tab"
+                  aria-selected={tab === t.id}
+                  className={`st-tab${tab === t.id ? " active" : ""}`}
+                  onClick={() => setTab(t.id)}
+                >
+                  <span className="st-tab-icon">{t.icon}</span>
+                  <span>{t.label}</span>
+                </button>
+              ))}
+            </nav>
+          </aside>
 
-            {tabs.map(t => (
-              <button key={t.id} className={`sidebar-tab${activeTab===t.id?" active":""}`}
-                onClick={() => setActiveTab(t.id)}>
-                <span className="tab-icon">{t.icon}</span>
-                {t.label}
-              </button>
-            ))}
-
-          </div>
-
-          {/* ── CONTENT ── */}
-          <div className="content" key={activeTab}>
-
-            {/* ════ ACCOUNT TAB ════ */}
-            {activeTab === "account" && (
-              <>
-                {/* Profile */}
-                <SettingCard>
-                  <SectionHeader icon="👤" title="Profile Information" desc="Your basic account details visible only to you." />
-                  <SettingInput label="Full Name" value={name} onChange={e=>setName(e.target.value)} placeholder="Your name" disabled={!editingProfile}/>
-                  <SettingInput label="Phone Number" value={user?.phone} placeholder="" disabled suffix="Verified ✓"/>
-                  <SettingInput label="Email Address" value={email} onChange={e=>setEmail(e.target.value)} placeholder="optional" type="email" disabled={!editingProfile}/>
-                  <div style={{display:"flex",gap:10,marginTop:6}}>
-                    {!editingProfile
-                      ? <button className="btn-primary" onClick={()=>setEditingProfile(true)}>Edit Profile</button>
-                      : <>
-                          <button className="btn-primary" onClick={saveProfile}>Save Changes</button>
-                          <button className="btn-secondary" onClick={()=>setEditingProfile(false)}>Cancel</button>
-                        </>
-                    }
-                  </div>
-                </SettingCard>
-
-                {/* Profile only — subscription and danger zone removed */}
-              </>
-            )}
-
-            {/* ════ SECURITY TAB ════ */}
-            {activeTab === "security" && (
-              <>
-                <SettingCard>
-                  <SectionHeader icon="🔒" title="Change Password" desc="Use a strong password with at least 8 characters, numbers and symbols."/>
-
-                  {passError && <div className="err-msg">⚠ {passError}</div>}
-                  {passSaved && <div style={{background:"rgba(34,197,94,0.08)",border:"1px solid rgba(34,197,94,0.25)",borderRadius:9,padding:"9px 13px",fontSize:"0.8rem",color:"#22c55e",marginBottom:14}}>✓ Password changed successfully!</div>}
-
-                  <SettingInput
-                    label="Current Password"
-                    type={showPasses?"text":"password"}
-                    value={currentPass}
-                    onChange={e=>{setCurrentPass(e.target.value);setPassError("");}}
-                    placeholder="Enter current password"
-                  />
-                  <SettingInput
-                    label="New Password"
-                    type={showPasses?"text":"password"}
-                    value={newPass}
-                    onChange={e=>{setNewPass(e.target.value);setPassError("");}}
-                    placeholder="Min 8 characters"
-                  />
-                  <SettingInput
-                    label="Confirm New Password"
-                    type={showPasses?"text":"password"}
-                    value={confirmPass}
-                    onChange={e=>{setConfirmPass(e.target.value);setPassError("");}}
-                    placeholder="Re-enter new password"
-                  />
-
-                  {/* password strength */}
-                  {newPass.length > 0 && (
-                    <div style={{marginBottom:14}}>
-                      <div style={{display:"flex",justifyContent:"space-between",marginBottom:5}}>
-                        <span style={{fontSize:"0.64rem",fontWeight:700,letterSpacing:"1px",textTransform:"uppercase",color:"#7a7a90"}}>Password Strength</span>
-                        <span style={{fontSize:"0.68rem",fontWeight:700,color: newPass.length<6?"#ef4444":newPass.length<10?"#ffa726":"#22c55e"}}>
-                          {newPass.length<6?"Weak":newPass.length<10?"Medium":"Strong"}
-                        </span>
-                      </div>
-                      <div style={{height:4,background:"#252530",borderRadius:50,overflow:"hidden"}}>
-                        <div style={{height:"100%",width: newPass.length<6?"33%":newPass.length<10?"66%":"100%",
-                          background: newPass.length<6?"#ef4444":newPass.length<10?"#ffa726":"#22c55e",
-                          borderRadius:50,transition:"all 0.3s"}}/>
-                      </div>
-                    </div>
+          {/* CONTENT */}
+          <main className="st-content" key={tab}>
+            {tab === "account" && (
+              <Card>
+                <SectionHeader icon="👤" title="Profile information" desc="Your basic account details, visible only to you." />
+                {profileError && <div className="st-err">⚠ {profileError}</div>}
+                <SettingInput label="Full name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" disabled={!editing} autoComplete="name" />
+                <SettingInput label="Phone number" value={user?.phone ?? ""} disabled readOnly suffix="Verified ✓" />
+                <SettingInput label="Email address" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Optional" disabled={!editing} autoComplete="email" />
+                <div className="st-actions">
+                  {!editing ? (
+                    <button className="st-btn st-btn-primary" onClick={() => setEditing(true)}>Edit profile</button>
+                  ) : (
+                    <>
+                      <button className="st-btn st-btn-primary" onClick={saveProfile} disabled={profileLoading}>
+                        {profileLoading ? "Saving..." : "Save changes"}
+                      </button>
+                      <button className="st-btn st-btn-secondary" onClick={cancelEdit} disabled={profileLoading}>Cancel</button>
+                    </>
                   )}
-
-                  <div style={{display:"flex",alignItems:"center",gap:12,marginBottom:18}}>
-                    <div style={{display:"flex",alignItems:"center",gap:8,cursor:"pointer"}} onClick={()=>setShowPasses(!showPasses)}>
-                      <div style={{width:18,height:18,borderRadius:5,background:showPasses?"var(--f)":"#252530",border:`1.5px solid ${showPasses?"var(--f)":"#32323f"}`,display:"flex",alignItems:"center",justifyContent:"center",transition:"all 0.18s"}}>
-                        {showPasses&&<span style={{color:"#fff",fontSize:"0.6rem",fontWeight:800}}>✓</span>}
-                      </div>
-                      <span style={{fontSize:"0.8rem",color:"var(--g3)"}}>Show passwords</span>
-                    </div>
-                  </div>
-
-                  <button className="btn-primary" onClick={changePassword}>Change Password</button>
-                </SettingCard>
-
-              </>
+                </div>
+              </Card>
             )}
 
-            {/* ════ DEVICES TAB ════ */}
-            {activeTab === "devices" && (
-              <>
-                <SettingCard>
-                  <SectionHeader icon="📱" title="Logged-in Devices" desc={`Your ${user?.plan} plan allows ${user?.devicesAllowed} device${user?.devicesAllowed>1?"s":""} simultaneously.`}/>
+            {tab === "security" && (
+              <Card>
+                <SectionHeader icon="🔒" title="Change password" desc="Use at least 8 characters, with numbers and symbols." />
+                {passError && <div className="st-err">⚠ {passError}</div>}
+                {passSaved && <div className="st-ok">✓ Password changed successfully</div>}
 
-                  {/* slot indicators */}
-                  <div style={{display:"flex",gap:8,marginBottom:20}}>
-                    {Array.from({length:user?.devicesAllowed}).map((_,i)=>(
-                      <div key={i} style={{flex:1,height:6,borderRadius:50,background:i<devices.length?"var(--fb)":"#32323f",boxShadow:i<devices.length?"0 0 8px rgba(233,30,140,0.4)":"none",transition:"all 0.3s"}}/>
+                <SettingInput label="Current password" type={passType} value={pass.current} onChange={setPassField("current")} placeholder="Enter current password" autoComplete="current-password" />
+                <SettingInput label="New password" type={passType} value={pass.next} onChange={setPassField("next")} placeholder="Min 8 characters" autoComplete="new-password" />
+                <SettingInput label="Confirm new password" type={passType} value={pass.confirm} onChange={setPassField("confirm")} placeholder="Re-enter new password" autoComplete="new-password" />
+
+                {pass.next && (
+                  <div className="st-strength">
+                    <div className="st-strength-row">
+                      <span className="st-label" style={{ margin: 0 }}>Strength</span>
+                      <span style={{ color: strength.color, fontWeight: 700, fontSize: "0.72rem" }}>{strength.label}</span>
+                    </div>
+                    <div className="st-bar"><div style={{ width: strength.width, background: strength.color }} /></div>
+                  </div>
+                )}
+
+                <button type="button" className="st-check" role="checkbox" aria-checked={showPasses} onClick={() => setShowPasses((s) => !s)}>
+                  <span className={`st-box${showPasses ? " on" : ""}`}>{showPasses && "✓"}</span>
+                  Show passwords
+                </button>
+
+                <button className="st-btn st-btn-primary st-full-sm" onClick={changePassword} disabled={passLoading}>
+                  {passLoading ? "Updating..." : "Change password"}
+                </button>
+              </Card>
+            )}
+
+            {tab === "devices" && (
+              <>
+                <Card>
+                  <SectionHeader
+                    icon="📱"
+                    title="Logged-in devices"
+                    desc={`Your ${user?.plan ?? ""} plan allows ${slots} device${slots > 1 ? "s" : ""} at the same time.`}
+                  />
+                  <div className="st-slots">
+                    {Array.from({ length: slots }, (_, i) => (
+                      <div key={i} className={i < devices.length ? "on" : ""} />
                     ))}
                   </div>
-                  <div style={{fontSize:"0.72rem",color:"var(--g4)",marginBottom:20}}>
-                    <strong style={{color:"var(--fb)"}}>{devices.length}</strong> of <strong style={{color:"var(--g2)"}}>{user?.devicesAllowed}</strong> device slots used
-                  </div>
+                  <p className="st-slots-text">
+                    <strong style={{ color: "var(--fb)" }}>{devices.length}</strong> of <strong style={{ color: "var(--g2)" }}>{slots}</strong> device slots used
+                  </p>
 
-                  {devices.map(d=>(
-                    <div key={d.id} className={`device-card${d.isCurrentDevice?" current":""}`}>
-                      <div className="device-icon">{d.icon}</div>
-                      <div style={{flex:1}}>
-                        <div className="device-name">
-                          {d.name}
-                          {d.isCurrentDevice && <span style={{marginLeft:8,fontSize:"0.6rem",fontWeight:800,letterSpacing:"1.5px",textTransform:"uppercase",color:"var(--fb)",background:"rgba(233,30,140,0.1)",border:"1px solid rgba(233,30,140,0.25)",borderRadius:50,padding:"2px 8px"}}>This device</span>}
-                        </div>
-                        <div className="device-meta">📍 {d.location} · 🕐 {d.loginTime}</div>
-                        <div className="device-active" style={{color:d.lastActive==="Active now"?"#22c55e":"var(--g4)",marginTop:3}}>
-                          {d.lastActive==="Active now"?"🟢":"⚪"} {d.lastActive}
-                        </div>
-                      </div>
-                      {!d.isCurrentDevice && (
-                        <button className="btn-danger" onClick={()=>setLogoutConfirm(d)}>
-                          Log Out
-                        </button>
-                      )}
+                  {devicesLoading && <p className="st-empty">Loading devices...</p>}
+                  {devices.map((d) => <DeviceCard key={d.id} d={d} onLogout={setLogoutConfirm} />)}
+                  {!devicesLoading && devices.length === 0 && <p className="st-empty">No devices logged in.</p>}
+
+                  {devices.some((d) => !d.isCurrentDevice) && (
+                    <div className="st-all">
+                      <button className="st-btn st-btn-danger st-block" onClick={logoutAllOthers}>🚪 Log out of all other devices</button>
                     </div>
-                  ))}
-
-                  {devices.length === 0 && (
-                    <div style={{textAlign:"center",padding:"24px 0",color:"var(--g4)",fontSize:"0.84rem"}}>No other devices logged in.</div>
                   )}
+                </Card>
 
-                  <div style={{marginTop:14,paddingTop:14,borderTop:"1px solid #252530"}}>
-                    <button className="btn-danger" style={{width:"100%",padding:"11px 0"}} onClick={logoutAllOthers}>
-                      🚪 Log Out of All Other Devices
-                    </button>
-                  </div>
-                </SettingCard>
-
-                {/* login history info */}
-                <SettingCard>
-                  <SectionHeader icon="🕐" title="Session Info" desc="Devices are automatically logged out after 30 days of inactivity."/>
-                  <div style={{fontSize:"0.8rem",color:"var(--g4)",lineHeight:1.7}}>
-                    If you notice any unfamiliar device, log it out immediately and change your password. Contact support if you suspect unauthorised access.
-                  </div>
-                </SettingCard>
+                <Card>
+                  <SectionHeader icon="🕐" title="Session info" desc="Devices are logged out automatically after 30 days of inactivity." />
+                  <p className="st-note">
+                    If you see a device you don't recognise, log it out right away and change your password. Contact support if you suspect unauthorised access.
+                  </p>
+                </Card>
               </>
             )}
-          </div>
+          </main>
         </div>
 
-        {/* ── LOGOUT DEVICE CONFIRM MODAL ── */}
         {logoutConfirm && (
-          <div className="modal-overlay" onClick={e=>e.target===e.currentTarget&&setLogoutConfirm(null)}>
-            <div className="modal-box">
-              <div style={{fontSize:"2.5rem",marginBottom:12}}>📱</div>
-              <div style={{fontFamily:"'Bebas Neue',sans-serif",fontSize:"1.5rem",letterSpacing:2,color:"#fff",marginBottom:8}}>Log Out Device?</div>
-              <p style={{fontSize:"0.82rem",color:"#7a7a90",lineHeight:1.6,marginBottom:20}}>
-                This will sign out <strong style={{color:"#fff"}}>{logoutConfirm.name}</strong> from your SpeedMock account. They will need to log in again.
+          <div className="st-overlay" onClick={(e) => e.target === e.currentTarget && setLogoutConfirm(null)}>
+            <div className="st-modal" role="dialog" aria-modal="true">
+              <div className="st-modal-icon">📱</div>
+              <h3 className="st-modal-title">Log out device?</h3>
+              <p className="st-modal-text">
+                This will sign out <strong style={{ color: "#fff" }}>{logoutConfirm.name}</strong> from your SpeedMock account. It will need to log in again.
               </p>
-              <div style={{display:"flex",gap:10}}>
-                <button className="btn-secondary" style={{flex:1}} onClick={()=>setLogoutConfirm(null)}>Cancel</button>
-                <button className="btn-danger" style={{flex:1,borderRadius:50,padding:"10px 0"}} onClick={()=>logoutDevice(logoutConfirm.id)}>
-                  Log Out
-                </button>
+              <div className="st-modal-actions">
+                <button className="st-btn st-btn-secondary" onClick={() => setLogoutConfirm(null)}>Cancel</button>
+                <button className="st-btn st-btn-danger" onClick={() => logoutDevice(logoutConfirm.id)}>Log out</button>
               </div>
             </div>
           </div>
         )}
 
-        {/* ── SUCCESS TOASTS ── */}
-        {profileSaved && <div className="toast">✓ Profile saved successfully!</div>}
+        {profileSaved && <div className="st-toast" role="status">✓ Profile saved</div>}
       </div>
     </>
   );
 }
+
+/* ─── styles (static, scoped under .st) ─── */
+const STYLES = `
+@import url('https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Outfit:wght@400;500;600;700&display=swap');
+
+.st{
+  --f:#e91e8c;--fb:#ff3aaa;--fd:#b5005f;
+  --g9:#0e0e12;--g8:#18181f;--g75:#1e1e28;--g6:#32323f;--g4:#7a7a90;--g3:#9a9ab0;--g2:#c8c8d8;
+  min-height:100vh;min-height:100dvh;background:var(--g9);color:#fff;
+  font-family:'Outfit',sans-serif;
+  padding-bottom:calc(48px + env(safe-area-inset-bottom));
+  background-image:radial-gradient(ellipse 60% 30% at 50% 0%,rgba(233,30,140,.07),transparent 55%);
+  -webkit-tap-highlight-color:transparent;
+}
+.st *,.st *::before,.st *::after{box-sizing:border-box;margin:0;padding:0}
+.st button{font-family:inherit}
+.st-ellipsis{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+
+/* header */
+.st-hdr{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:clamp(20px,4vw,36px) 5% clamp(16px,3vw,28px)}
+.st-hdr-text{min-width:0}
+.st-title{font-family:'Bebas Neue',sans-serif;font-size:clamp(1.9rem,6vw,3.2rem);letter-spacing:3px;line-height:1;margin-bottom:6px;font-weight:400}
+.st-sub{font-size:clamp(.76rem,2.4vw,.86rem);color:var(--g4)}
+.st-dash{display:inline-flex;align-items:center;gap:8px;padding:9px 16px;border:0;border-radius:10px;background:linear-gradient(135deg,var(--f),var(--fb));color:#fff;font-size:.78rem;font-weight:700;cursor:pointer;white-space:nowrap;flex-shrink:0;box-shadow:0 4px 16px rgba(233,30,140,.3);transition:transform .2s,box-shadow .2s}
+
+/* layout */
+.st-layout{display:grid;grid-template-columns:230px minmax(0,1fr);gap:24px;padding:0 5%;align-items:start;max-width:1100px;margin:0 auto}
+.st-sidebar{position:sticky;top:20px;background:var(--g8);border:1px solid var(--g6);border-radius:16px;padding:12px}
+.st-user{display:flex;align-items:center;gap:10px;padding:0 4px 12px;margin-bottom:10px;border-bottom:1px solid var(--g6);min-width:0}
+.st-avatar{width:38px;height:38px;border-radius:50%;background:linear-gradient(135deg,var(--fb),var(--fd));display:flex;align-items:center;justify-content:center;font-family:'Bebas Neue',sans-serif;font-size:1.1rem;flex-shrink:0}
+.st-user-info{min-width:0}
+.st-user-name{font-size:.86rem;font-weight:700}
+.st-user-plan{font-size:.64rem;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:var(--fb)}
+.st-tabs{display:flex;flex-direction:column;gap:3px}
+.st-tab{display:flex;align-items:center;gap:10px;padding:11px 12px;border-radius:10px;border:1px solid transparent;background:none;color:var(--g4);font-size:.86rem;font-weight:600;cursor:pointer;text-align:left;transition:background .18s,color .18s}
+.st-tab.active{background:rgba(233,30,140,.1);color:var(--fb);border-color:rgba(233,30,140,.2)}
+.st-tab-icon{font-size:1rem}
+.st-content{min-width:0;animation:stIn .3s ease both}
+@keyframes stIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+
+/* card + section */
+.st-card{background:var(--g8);border:1px solid var(--g6);border-radius:18px;padding:24px 22px;margin-bottom:14px}
+.st-sec{margin-bottom:20px}
+.st-sec-row{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+.st-sec-icon{width:34px;height:34px;border-radius:9px;background:rgba(233,30,140,.1);border:1px solid rgba(233,30,140,.22);display:flex;align-items:center;justify-content:center;font-size:1rem;flex-shrink:0}
+.st-sec-title{font-family:'Bebas Neue',sans-serif;font-weight:400;font-size:1.2rem;letter-spacing:2px}
+.st-sec-desc{font-size:.8rem;color:var(--g4);line-height:1.55;padding-left:44px}
+
+/* inputs */
+.st-field{margin-bottom:14px}
+.st-label{display:block;font-size:.68rem;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;color:var(--g4);margin-bottom:7px}
+.st-input-wrap{display:flex;align-items:center;background:var(--g75);border:1.5px solid var(--g6);border-radius:11px;overflow:hidden;transition:border-color .2s,box-shadow .2s}
+.st-input-wrap:focus-within{border-color:var(--f);box-shadow:0 0 0 3px rgba(233,30,140,.12)}
+.st-input-wrap.is-disabled{background:#1a1a22}
+.st-input{flex:1;min-width:0;height:46px;padding:0 14px;background:transparent;border:0;outline:0;color:#fff;font:500 .92rem 'Outfit',sans-serif}
+.st-input:disabled{color:var(--g4);-webkit-text-fill-color:var(--g4)}
+.st-suffix{padding:0 14px;font-size:.74rem;color:var(--g4);font-weight:600;white-space:nowrap}
+
+/* buttons */
+.st-btn{border-radius:50px;padding:11px 24px;font-size:.86rem;font-weight:700;cursor:pointer;transition:transform .2s,box-shadow .2s,border-color .2s,background .2s;border:1px solid transparent;min-height:44px}
+.st-btn:disabled{opacity:.6;cursor:not-allowed}
+.st-btn-primary{background:linear-gradient(135deg,var(--fb),var(--fd));color:#fff;box-shadow:0 3px 16px rgba(233,30,140,.32)}
+.st-btn-secondary{background:rgba(255,255,255,.05);color:var(--g2);border-color:var(--g6)}
+.st-btn-danger{background:rgba(239,68,68,.1);color:#ef4444;border-color:rgba(239,68,68,.3)}
+.st-block{width:100%}
+.st-actions{display:flex;gap:10px;margin-top:6px;flex-wrap:wrap}
+@media(hover:hover){
+  .st-dash:hover{transform:translateY(-2px);box-shadow:0 8px 24px rgba(233,30,140,.5)}
+  .st-tab:hover{background:rgba(233,30,140,.06);color:var(--g2)}
+  .st-btn-primary:hover:not(:disabled){transform:translateY(-2px);box-shadow:0 6px 22px rgba(233,30,140,.48)}
+  .st-btn-secondary:hover:not(:disabled){border-color:var(--f);color:var(--fb)}
+  .st-btn-danger:hover:not(:disabled){background:rgba(239,68,68,.18);border-color:rgba(239,68,68,.6)}
+}
+.st button:focus-visible{outline:2px solid var(--fb);outline-offset:2px}
+
+/* messages */
+.st-err,.st-ok{border-radius:9px;padding:10px 13px;font-size:.8rem;margin-bottom:14px;line-height:1.45}
+.st-err{background:rgba(239,68,68,.08);border:1px solid rgba(239,68,68,.22);color:#fc8181}
+.st-ok{background:rgba(34,197,94,.08);border:1px solid rgba(34,197,94,.25);color:#22c55e}
+
+/* password */
+.st-strength{margin-bottom:14px}
+.st-strength-row{display:flex;justify-content:space-between;margin-bottom:5px}
+.st-bar{height:4px;background:#252530;border-radius:50px;overflow:hidden}
+.st-bar div{height:100%;border-radius:50px;transition:width .3s,background .3s}
+.st-check{display:flex;align-items:center;gap:8px;background:none;border:0;color:var(--g3);font-size:.82rem;cursor:pointer;padding:6px 0;margin-bottom:14px}
+.st-box{width:18px;height:18px;border-radius:5px;background:#252530;border:1.5px solid var(--g6);display:flex;align-items:center;justify-content:center;color:#fff;font-size:.6rem;font-weight:800;transition:background .18s,border-color .18s}
+.st-box.on{background:var(--f);border-color:var(--f)}
+
+/* devices */
+.st-slots{display:flex;gap:8px;margin-bottom:10px}
+.st-slots div{flex:1;height:6px;border-radius:50px;background:var(--g6);transition:background .3s}
+.st-slots div.on{background:var(--fb);box-shadow:0 0 8px rgba(233,30,140,.4)}
+.st-slots-text{font-size:.74rem;color:var(--g4);margin-bottom:18px}
+.st-device{display:flex;align-items:center;gap:14px;padding:16px 18px;background:var(--g75);border:1px solid var(--g6);border-radius:14px;margin-bottom:10px}
+.st-device.current{border-color:rgba(233,30,140,.3);background:rgba(233,30,140,.04)}
+.st-device-icon{width:44px;height:44px;border-radius:12px;background:rgba(233,30,140,.1);border:1px solid rgba(233,30,140,.22);display:flex;align-items:center;justify-content:center;font-size:1.3rem;flex-shrink:0}
+.st-device-info{flex:1;min-width:0}
+.st-device-name{display:flex;align-items:center;gap:8px;font-size:.9rem;font-weight:700;margin-bottom:3px;min-width:0}
+.st-badge{flex-shrink:0;font-size:.6rem;font-weight:800;letter-spacing:1.2px;text-transform:uppercase;color:var(--fb);background:rgba(233,30,140,.1);border:1px solid rgba(233,30,140,.25);border-radius:50px;padding:2px 8px}
+.st-device-meta{font-size:.74rem;color:var(--g4);line-height:1.5}
+.st-device-active{font-size:.66rem;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;color:var(--g4);margin-top:3px}
+.st-device-btn{padding:8px 18px;min-height:38px;flex-shrink:0}
+.st-all{margin-top:14px;padding-top:14px;border-top:1px solid #252530}
+.st-empty{text-align:center;padding:22px 0;color:var(--g4);font-size:.86rem}
+.st-note{font-size:.82rem;color:var(--g4);line-height:1.7}
+
+/* modal + toast */
+.st-overlay{position:fixed;inset:0;z-index:100;background:rgba(8,8,12,.88);backdrop-filter:blur(10px);display:flex;align-items:center;justify-content:center;padding:20px}
+.st-modal{background:var(--g8);border:1px solid rgba(239,68,68,.25);border-radius:18px;padding:28px 24px;width:100%;max-width:380px;text-align:center;animation:stPop .3s ease both}
+.st-modal-icon{font-size:2.4rem;margin-bottom:10px}
+.st-modal-title{font-family:'Bebas Neue',sans-serif;font-weight:400;font-size:1.5rem;letter-spacing:2px;margin-bottom:8px}
+.st-modal-text{font-size:.84rem;color:var(--g4);line-height:1.6;margin-bottom:20px;overflow-wrap:anywhere}
+.st-modal-actions{display:flex;gap:10px}
+.st-modal-actions .st-btn{flex:1;padding:11px 0}
+@keyframes stPop{from{opacity:0;transform:scale(.94)}to{opacity:1;transform:none}}
+.st-toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%);max-width:calc(100vw - 32px);background:#22c55e;color:#fff;border-radius:50px;padding:10px 24px;font-size:.86rem;font-weight:700;z-index:110;white-space:nowrap;box-shadow:0 4px 20px rgba(34,197,94,.4);animation:stPop .3s ease both}
+
+/* ── tablet / mobile ── */
+@media(max-width:760px){
+  .st-layout{grid-template-columns:minmax(0,1fr);gap:14px;padding:0 16px}
+  .st-hdr{padding-left:16px;padding-right:16px}
+  .st-sidebar{position:static;padding:10px}
+  .st-user{border-bottom:0;margin-bottom:8px;padding-bottom:0}
+  .st-tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;background:var(--g9);padding:4px;border-radius:12px}
+  .st-tab{flex-direction:column;justify-content:center;gap:3px;padding:9px 4px;font-size:.74rem;text-align:center}
+  .st-tab-icon{font-size:1.1rem}
+  .st-card{padding:20px 16px;border-radius:16px}
+  .st-sec-desc{padding-left:0;margin-top:2px}
+  .st-input{font-size:16px} /* stops iOS zoom on focus */
+  .st-actions .st-btn,.st-full-sm{flex:1;width:100%}
+  .st-device{flex-wrap:wrap;padding:14px}
+  .st-device-btn{width:100%}
+  .st-overlay{align-items:flex-end;padding:0}
+  .st-modal{max-width:none;border-radius:20px 20px 0 0;padding:24px 20px calc(24px + env(safe-area-inset-bottom))}
+}
+@media(max-width:400px){
+  .st-dash{padding:9px 12px;font-size:.74rem}
+  .st-device-icon{width:38px;height:38px;font-size:1.1rem}
+  .st-modal-actions{flex-direction:column-reverse}
+}
+@media(prefers-reduced-motion:reduce){
+  .st *,.st *::before,.st *::after{animation:none!important;transition:none!important}
+}
+`;
