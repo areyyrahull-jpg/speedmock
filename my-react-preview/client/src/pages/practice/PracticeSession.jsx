@@ -1,11 +1,87 @@
 // PracticeSession.jsx
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo, memo } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuestions, useLogAttempt, useBookmark } from "../../services/usePractice";
 import { usePqTheme, PqThemeToggle } from "../../services/usePqTheme";
 import "./practice.css";
 
 const DIFFICULTY_LABEL = { easy: "Easy", medium: "Medium", hard: "Hard" };
+
+const formatTime = (s) =>
+  `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+
+// ── Timer lives in its own component so the 1-second tick re-renders only this
+//    tiny span, not the whole question screen. The value is mirrored into a ref
+//    so handleSelect can read it without depending on it.
+const Timer = memo(function Timer({ running, secondsRef }) {
+  const [s, setS] = useState(0);
+
+  useEffect(() => {
+    secondsRef.current = 0; // fresh question (parent remounts us with key)
+  }, [secondsRef]);
+
+  useEffect(() => {
+    if (!running) return;
+    const id = setInterval(() => {
+      secondsRef.current += 1;
+      setS(secondsRef.current);
+    }, 1000);
+    return () => clearInterval(id);
+  }, [running, secondsRef]);
+
+  return <span className="pq-timer-display">{formatTime(s)}</span>;
+});
+
+// ── Answer sheet: re-renders only when progress changes, not on every tick.
+const AnswerSheet = memo(function AnswerSheet({
+  questions, statusByQ, index, goTo, correctCount, answeredCount, allAnswered, onFinish,
+}) {
+  return (
+    <aside className="pq-side-panel" aria-label="Answer sheet">
+      <div className="pq-side-header">
+        <div className="pq-side-title">Answer Sheet</div>
+        <div className="pq-side-score">{correctCount}/{answeredCount}</div>
+      </div>
+
+      <div className="pq-omr-grid">
+        {questions.map((q, i) => {
+          const status = statusByQ[q.id];
+          let cls = "pq-omr-bubble";
+          if (i === index) cls += " current";
+          if (status === "correct") cls += " correct";
+          else if (status === "incorrect") cls += " incorrect";
+          return (
+            <div
+              key={q.id}
+              className={cls}
+              role="button"
+              tabIndex={0}
+              aria-label={`Question ${i + 1}`}
+              aria-current={i === index ? "true" : undefined}
+              onClick={() => goTo(i)}
+              onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), goTo(i))}
+            >
+              {i + 1}
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="pq-side-legend">
+        <div><span className="pq-legend-dot current" /> Current</div>
+        <div><span className="pq-legend-dot correct" /> Correct</div>
+        <div><span className="pq-legend-dot incorrect" /> Incorrect</div>
+        <div><span className="pq-legend-dot" /> Unattempted</div>
+      </div>
+
+      {allAnswered && (
+        <button className="pq-btn-primary pq-side-finish" onClick={onFinish}>
+          View summary →
+        </button>
+      )}
+    </aside>
+  );
+});
 
 export default function PracticeSession() {
   const { examId, subjectCode, topicId } = useParams();
@@ -16,96 +92,113 @@ export default function PracticeSession() {
   const { topic, questions, previousAttempts, loading, error } = useQuestions(topicId, language, tier);
   const logAttempt = useLogAttempt();
   const { bookmarked, toggle: toggleBookmark } = useBookmark();
-
-  const [index, setIndex]           = useState(0);
-  const [selected, setSelected]     = useState(null);
-  const [revealed, setRevealed]     = useState(false);
-  const [statusByQ, setStatusByQ]   = useState({});
-  const [timerOn, setTimerOn]       = useState(true);
-  const [seconds, setSeconds]       = useState(0);
-  const [streak, setStreak]         = useState(0);
-  const [bestStreak, setBestStreak] = useState(0);
-  const [stamp, setStamp]           = useState(null); // "correct" | "incorrect" | null, briefly shown
-  const [showSummary, setShowSummary] = useState(false);
-  const intervalRef = useRef(null);
   const [theme, setTheme] = usePqTheme();
 
+  const [index, setIndex] = useState(0);
+  const [statusByQ, setStatusByQ] = useState({});     // qid -> "correct" | "incorrect"
+  const [selectedByQ, setSelectedByQ] = useState({}); // qid -> chosen option index (this session)
+  const [timerOn, setTimerOn] = useState(true);
+  const [{ streak, best: bestStreak }, setStreakState] = useState({ streak: 0, best: 0 });
+  const [stamp, setStamp] = useState(null); // "correct" | "incorrect" | null, briefly shown
+  const [showSummary, setShowSummary] = useState(false);
+
+  const secondsRef = useRef(0);
+  const stampTimer = useRef(null);
+  const resumed = useRef(false);
+
   const current = questions[index];
+  const revealed = current ? statusByQ[current.id] != null : false; // derived, not state
+  const selected = current ? selectedByQ[current.id] ?? null : null;
 
-  // ── Resume previous progress ────────────────────────────────
+  // ── Resume previous progress (once — switching language must not jump questions) ──
   useEffect(() => {
-    if (!questions.length) return;
-    if (!Object.keys(previousAttempts).length) return;
+    if (resumed.current || !questions.length) return;
+    if (!previousAttempts || !Object.keys(previousAttempts).length) return;
+    resumed.current = true;
 
-    setStatusByQ(prev => {
-      if (Object.keys(prev).length) return prev;
-      return { ...previousAttempts };
-    });
-
-    const firstUnattemptedIndex = questions.findIndex(q => previousAttempts[q.id] == null);
-    const resumeIndex = firstUnattemptedIndex === -1 ? questions.length - 1 : firstUnattemptedIndex;
-    setIndex(resumeIndex);
-    setRevealed(previousAttempts[questions[resumeIndex]?.id] != null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    setStatusByQ((prev) => (Object.keys(prev).length ? prev : { ...previousAttempts }));
+    const firstUnattempted = questions.findIndex((q) => previousAttempts[q.id] == null);
+    setIndex(firstUnattempted === -1 ? questions.length - 1 : firstUnattempted);
   }, [questions, previousAttempts]);
 
-  // ── Timer ────────────────────────────────────────────────────
+  useEffect(() => () => clearTimeout(stampTimer.current), []);
+
+  const handleSelect = useCallback(
+    (optionIndex) => {
+      if (!current || statusByQ[current.id] != null) return;
+      const isCorrect = optionIndex === current.correct_index;
+
+      setSelectedByQ((p) => ({ ...p, [current.id]: optionIndex }));
+      setStatusByQ((p) => ({ ...p, [current.id]: isCorrect ? "correct" : "incorrect" }));
+      setStreakState((p) => {
+        const next = isCorrect ? p.streak + 1 : 0;
+        return { streak: next, best: Math.max(p.best, next) };
+      });
+
+      setStamp(isCorrect ? "correct" : "incorrect");
+      clearTimeout(stampTimer.current);
+      stampTimer.current = setTimeout(() => setStamp(null), 700);
+
+      logAttempt({
+        questionId: current.id,
+        topicId,
+        isCorrect,
+        timeTakenSec: timerOn ? secondsRef.current : null,
+      });
+    },
+    [current, statusByQ, timerOn, topicId, logAttempt]
+  );
+
+  const goTo = useCallback(
+    (i) => {
+      if (i < 0 || i >= questions.length) return;
+      setStamp(null);
+      setIndex(i);
+    },
+    [questions.length]
+  );
+
+  const handleNext = useCallback(() => {
+    if (index === questions.length - 1) setShowSummary(true);
+    else goTo(index + 1);
+  }, [index, questions.length, goTo]);
+
+  const openSummary = useCallback(() => setShowSummary(true), []);
+
+  // ── Keyboard: A–D / 1–4 answer, ←/→ navigate, Enter = next ──
   useEffect(() => {
-    setSeconds(0);
-    clearInterval(intervalRef.current);
-    if (timerOn) intervalRef.current = setInterval(() => setSeconds(s => s + 1), 1000);
-    return () => clearInterval(intervalRef.current);
-  }, [index, timerOn]);
+    if (showSummary) return;
+    const onKey = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = e.target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      const k = e.key.toLowerCase();
+      if (/^[a-d1-4]$/.test(k)) {
+        handleSelect(k >= "a" ? k.charCodeAt(0) - 97 : Number(k) - 1);
+      } else if (e.key === "ArrowLeft") goTo(index - 1);
+      else if (e.key === "ArrowRight" || (e.key === "Enter" && tag !== "BUTTON")) {
+        if (revealed) handleNext();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showSummary, handleSelect, goTo, handleNext, index, revealed]);
 
-  const formatTime = (s) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+  const { answeredCount, correctCount } = useMemo(() => {
+    const vals = Object.values(statusByQ);
+    return { answeredCount: vals.length, correctCount: vals.filter((s) => s === "correct").length };
+  }, [statusByQ]);
 
-  const handleSelect = useCallback((optionIndex) => {
-    if (revealed || !current) return;
-    clearInterval(intervalRef.current);
-    const isCorrect = optionIndex === current.correct_index;
-
-    setSelected(optionIndex);
-    setRevealed(true);
-    setStatusByQ(prev => ({ ...prev, [current.id]: isCorrect ? "correct" : "incorrect" }));
-    setStamp(isCorrect ? "correct" : "incorrect");
-    setTimeout(() => setStamp(null), 700);
-
-    setStreak(prev => {
-      const next = isCorrect ? prev + 1 : 0;
-      setBestStreak(b => Math.max(b, next));
-      return next;
-    });
-
-    logAttempt({
-      questionId: current.id,
-      topicId,
-      isCorrect,
-      timeTakenSec: timerOn ? seconds : null,
-    });
-  }, [revealed, current, timerOn, seconds, topicId, logAttempt]);
-
-  const goTo = useCallback((i) => {
-    if (i < 0 || i >= questions.length) return;
-    setIndex(i);
-    setSelected(null);
-    setRevealed(statusByQ[questions[i]?.id] != null);
-  }, [questions, statusByQ]);
-
-  const handleNext = () => {
-    if (index === questions.length - 1) {
-      setShowSummary(true);
-    } else {
-      goTo(index + 1);
-    }
-  };
+  const backToTopics = useCallback(
+    () => navigate(`/practice/${examId}/${subjectCode}`),
+    [navigate, examId, subjectCode]
+  );
 
   if (loading) return <div className="pq-loading">Loading questions…</div>;
-  if (error)   return <div className="pq-error">Couldn't load questions: {error}</div>;
-  if (!questions.length) return <div className="pq-error">No questions in this topic yet.</div>;
+  if (error) return <div className="pq-error">Couldn't load questions: {error}</div>;
+  if (!questions.length || !current) return <div className="pq-error">No questions in this topic yet.</div>;
 
-  const answeredCount = Object.keys(statusByQ).length;
-  const correctCount = Object.values(statusByQ).filter(s => s === "correct").length;
-  const allAnswered = answeredCount === questions.length;
+  const allAnswered = answeredCount >= questions.length;
 
   if (showSummary) {
     const accuracy = answeredCount > 0 ? Math.round((correctCount / answeredCount) * 100) : 0;
@@ -125,7 +218,7 @@ export default function PracticeSession() {
             <div className="pq-summary-stat"><div className="pq-summary-num">{bestStreak}</div><div>Best streak</div></div>
           </div>
           <div className="pq-summary-actions">
-            <button className="pq-btn-ghost" onClick={() => navigate(`/practice/${examId}/${subjectCode}`)}>Back to topics</button>
+            <button className="pq-btn-ghost" onClick={backToTopics}>Back to topics</button>
             <button className="pq-btn-primary" onClick={() => { setShowSummary(false); goTo(0); }}>Review answers</button>
           </div>
         </div>
@@ -133,134 +226,114 @@ export default function PracticeSession() {
     );
   }
 
-  const diffClass = `pq-diff-${current.difficulty}`;
   const isBookmarked = bookmarked.has(current.id);
 
   return (
     <div className="pq-session" data-pqtheme={theme}>
       <div className="pq-content">
-      <div className="pq-top-row">
-        <button className="pq-back" onClick={() => navigate(`/practice/${examId}/${subjectCode}`)}>Back to Topics</button>
-        <PqThemeToggle theme={theme} setTheme={setTheme} />
-      </div>
-
-      <div className="pq-session-layout">
-        {/* ── MAIN ── */}
-        <div className="pq-main">
-          <div className="pq-toolbar">
-            <div className="pq-toolbar-left">
-              <span className="pq-topic-title">{topic?.subject_name} · {topic?.name}</span>
-              {streak >= 2 && (
-                <span className="pq-streak">
-                  <span className="pq-streak-flame">🔥</span>{streak} streak
-                </span>
-              )}
-            </div>
-
-            <div className="pq-toolbar-right">
-              <label className="pq-timer-toggle">
-                <input type="checkbox" checked={timerOn} onChange={() => setTimerOn(v => !v)} />
-                Timer
-              </label>
-              {timerOn && <span className="pq-timer-display">{formatTime(seconds)}</span>}
-              <button
-                className={`pq-bookmark-btn${isBookmarked ? " active" : ""}`}
-                onClick={() => toggleBookmark(current.id, current.question_text_en || current.question_text)}
-                title={isBookmarked ? "Remove bookmark" : "Bookmark this question"}
-              >
-                {isBookmarked ? "🔖" : "📑"}
-              </button>
-              <div className="ts-lang-pill">
-                <button className={`ts-lang-btn${language === "en" ? " active" : ""}`} onClick={() => setLanguage("en")}>EN</button>
-                <button className={`ts-lang-btn${language === "hi" ? " active" : ""}`} onClick={() => setLanguage("hi")}>हि</button>
-              </div>
-            </div>
-          </div>
-
-          <div className="pq-progress-track">
-            <div className="pq-progress-fill" style={{ width: `${((index + 1) / questions.length) * 100}%` }} />
-          </div>
-
-          <div className="pq-question-card" key={current.id}>
-            {stamp && <div className={`pq-stamp pq-stamp-${stamp}`}>{stamp === "correct" ? "✓" : "✗"}</div>}
-
-            <span className={`pq-difficulty-tag ${diffClass}`}>{DIFFICULTY_LABEL[current.difficulty]}</span>
-
-            <div className="pq-question-text">
-              <span className="pq-question-num">Q{index + 1}</span>
-              {current.question_text}
-            </div>
-
-            <div className="pq-options">
-              {current.options.map((opt, i) => {
-                let cls = "pq-option";
-                if (revealed) {
-                  if (i === current.correct_index) cls += " correct";
-                  else if (i === selected) cls += " incorrect";
-                } else if (i === selected) {
-                  cls += " selected";
-                }
-                return (
-                  <div key={i} className={cls} onClick={() => handleSelect(i)}>
-                    <span className="pq-option-letter">{String.fromCharCode(65 + i)}</span>
-                    {opt}
-                  </div>
-                );
-              })}
-            </div>
-
-            {revealed && current.explanation && (
-              <div className="pq-explanation">
-                <strong>{selected === current.correct_index ? "Correct. " : "Not quite. "}</strong>
-                {current.explanation}
-              </div>
-            )}
-
-            <div className="pq-nav-buttons">
-              <button onClick={() => goTo(index - 1)} disabled={index === 0}>← Previous</button>
-              <button className="pq-btn-primary" onClick={handleNext} disabled={!revealed}>
-                {index === questions.length - 1 ? "Finish topic" : "Next →"}
-              </button>
-            </div>
-          </div>
+        <div className="pq-top-row">
+          <button className="pq-back" onClick={backToTopics}>Back to Topics</button>
+          <PqThemeToggle theme={theme} setTheme={setTheme} />
         </div>
 
-        {/* ── SIDE PANEL: OMR-style answer sheet ── */}
-        <div className="pq-side-panel">
-          <div className="pq-side-header">
-            <div className="pq-side-title">Answer Sheet</div>
-            <div className="pq-side-score">{correctCount}/{answeredCount || 0}</div>
-          </div>
+        <div className="pq-session-layout">
+          {/* ── MAIN ── */}
+          <div className="pq-main">
+            <div className="pq-toolbar">
+              <div className="pq-toolbar-left">
+                <span className="pq-topic-title">{topic?.subject_name} · {topic?.name}</span>
+                {streak >= 2 && (
+                  <span className="pq-streak"><span className="pq-streak-flame">🔥</span>{streak} streak</span>
+                )}
+              </div>
 
-          <div className="pq-omr-grid">
-            {questions.map((q, i) => {
-              const status = statusByQ[q.id];
-              let cls = "pq-omr-bubble";
-              if (i === index) cls += " current";
-              if (status === "correct")   cls += " correct";
-              if (status === "incorrect") cls += " incorrect";
-              return (
-                <div key={q.id} className={cls} onClick={() => goTo(i)}>
-                  <span>{i + 1}</span>
+              <div className="pq-toolbar-right">
+                <label className="pq-timer-toggle">
+                  <input type="checkbox" checked={timerOn} onChange={() => setTimerOn((v) => !v)} />
+                  Timer
+                </label>
+                {timerOn && <Timer key={current.id} running={!revealed} secondsRef={secondsRef} />}
+                <button
+                  className={`pq-bookmark-btn${isBookmarked ? " active" : ""}`}
+                  onClick={() => toggleBookmark(current.id, current.question_text_en || current.question_text)}
+                  title={isBookmarked ? "Remove bookmark" : "Bookmark this question"}
+                  aria-pressed={isBookmarked}
+                >
+                  {isBookmarked ? "🔖" : "📑"}
+                </button>
+                <div className="ts-lang-pill">
+                  <button className={`ts-lang-btn${language === "en" ? " active" : ""}`} onClick={() => setLanguage("en")}>EN</button>
+                  <button className={`ts-lang-btn${language === "hi" ? " active" : ""}`} onClick={() => setLanguage("hi")}>हि</button>
                 </div>
-              );
-            })}
+              </div>
+            </div>
+
+            <div className="pq-progress-track">
+              <div className="pq-progress-fill" style={{ width: `${((index + 1) / questions.length) * 100}%` }} />
+            </div>
+
+            <div className="pq-question-card" key={current.id}>
+              {stamp && <div className={`pq-stamp pq-stamp-${stamp}`}>{stamp === "correct" ? "✓" : "✗"}</div>}
+
+              <div className="pq-card-head">
+                <span className={`pq-difficulty-tag pq-diff-${current.difficulty}`}>
+                  {DIFFICULTY_LABEL[current.difficulty] ?? current.difficulty}
+                </span>
+              </div>
+
+              {/* Body only scrolls inside the card if a question is unusually long;
+                  the page itself never scrolls and the nav buttons stay pinned. */}
+              <div className="pq-card-body">
+                <div className="pq-question-text">
+                  <span className="pq-question-num">Q{index + 1}<small>/{questions.length}</small></span>
+                  {current.question_text}
+                </div>
+
+                <div className="pq-options" role="group" aria-label="Answer options">
+                  {current.options.map((opt, i) => {
+                    let cls = "pq-option";
+                    if (revealed) {
+                      if (i === current.correct_index) cls += " correct";
+                      else if (i === selected) cls += " incorrect";
+                    }
+                    return (
+                      <button type="button" key={i} className={cls} onClick={() => handleSelect(i)}>
+                        <span className="pq-option-letter">{String.fromCharCode(65 + i)}</span>
+                        <span>{opt}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {revealed && current.explanation && (
+                  <div className="pq-explanation">
+                    <strong>{statusByQ[current.id] === "correct" ? "Correct. " : "Not quite. "}</strong>
+                    {current.explanation}
+                  </div>
+                )}
+              </div>
+
+              <div className="pq-nav-buttons">
+                <button onClick={() => goTo(index - 1)} disabled={index === 0}>← Previous</button>
+                <button className="pq-btn-primary" onClick={handleNext} disabled={!revealed}>
+                  {index === questions.length - 1 ? "Finish topic" : "Next →"}
+                </button>
+              </div>
+            </div>
           </div>
 
-          <div className="pq-side-legend">
-            <div><span className="pq-legend-dot current" /> Current</div>
-            <div><span className="pq-legend-dot correct" /> Correct</div>
-            <div><span className="pq-legend-dot incorrect" /> Incorrect</div>
-            <div><span className="pq-legend-dot" /> Unattempted</div>
-          </div>
-
-          {allAnswered && (
-            <button className="pq-btn-primary pq-side-finish" onClick={() => setShowSummary(true)}>
-              View summary →
-            </button>
-          )}
+          {/* ── SIDE PANEL: OMR-style answer sheet ── */}
+          <AnswerSheet
+            questions={questions}
+            statusByQ={statusByQ}
+            index={index}
+            goTo={goTo}
+            correctCount={correctCount}
+            answeredCount={answeredCount}
+            allAnswered={allAnswered}
+            onFinish={openSummary}
+          />
         </div>
-      </div>
       </div>
     </div>
   );
