@@ -1,5 +1,5 @@
 // PracticeSession.jsx
-import { useState, useEffect, useRef, useCallback, useMemo, memo } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, memo } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuestions, useLogAttempt, useBookmark } from "../../services/usePractice";
 import { usePqTheme, PqThemeToggle } from "../../services/usePqTheme";
@@ -103,6 +103,9 @@ export default function PracticeSession() {
   const [showSummary, setShowSummary] = useState(false);
 
   const secondsRef = useRef(0);
+  const rootRef = useRef(null);
+  const bodyRef = useRef(null);
+  const fitRef = useRef(null);
   const stampTimer = useRef(null);
   const resumed = useRef(false);
 
@@ -122,6 +125,38 @@ export default function PracticeSession() {
   }, [questions, previousAttempts]);
 
   useEffect(() => () => clearTimeout(stampTimer.current), []);
+
+  // ── Fit question + options (+ explanation) into ONE view ──
+  // Shrinks the content (zoom) in small steps until it fits the card; never below ~65%.
+  const currentId = current?.id;
+  useLayoutEffect(() => {
+    const box = bodyRef.current;
+    const inner = fitRef.current;
+    if (!box || !inner) return;
+    const fit = () => {
+      const min = window.innerWidth < 600 ? 0.62 : 0.7;
+      let z = 1;
+      inner.style.zoom = 1;
+      while (z > min && box.scrollHeight > box.clientHeight + 1) {
+        z = Math.round((z - 0.03) * 100) / 100;
+        inner.style.zoom = z;
+      }
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, [currentId, revealed, language, showSummary, loading]);
+
+  // If the app renders something above this page, shrink to the space that is left
+  // so the page itself never scrolls.
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const top = Math.round(el.getBoundingClientRect().top + window.scrollY);
+    el.style.height = top > 0 ? `calc(100dvh - ${top}px)` : "";
+    window.scrollTo(0, 0);
+  }, [showSummary, loading]);
 
   const handleSelect = useCallback(
     (optionIndex) => {
@@ -229,7 +264,7 @@ export default function PracticeSession() {
   const isBookmarked = bookmarked.has(current.id);
 
   return (
-    <div className="pq-session" data-pqtheme={theme}>
+    <div className="pq-session" data-pqtheme={theme} ref={rootRef}>
       <div className="pq-content">
         <div className="pq-top-row">
           <button className="pq-back" onClick={backToTopics}>Back to Topics</button>
@@ -281,9 +316,10 @@ export default function PracticeSession() {
                 </span>
               </div>
 
-              {/* Body only scrolls inside the card if a question is unusually long;
-                  the page itself never scrolls and the nav buttons stay pinned. */}
-              <div className="pq-card-body">
+              {/* Question + options auto-shrink to fit this area (never scroll in normal use).
+                  The explanation gets its own short strip below, so it never pushes them off-screen. */}
+              <div className="pq-card-body" ref={bodyRef}>
+               <div className="pq-fit" ref={fitRef}>
                 <div className="pq-question-text">
                   <span className="pq-question-num">Q{index + 1}<small>/{questions.length}</small></span>
                   {current.question_text}
@@ -305,13 +341,15 @@ export default function PracticeSession() {
                   })}
                 </div>
 
-                {revealed && current.explanation && (
-                  <div className="pq-explanation">
-                    <strong>{statusByQ[current.id] === "correct" ? "Correct. " : "Not quite. "}</strong>
-                    {current.explanation}
-                  </div>
-                )}
+               </div>
               </div>
+
+              {revealed && current.explanation && (
+                <div className="pq-explanation">
+                  <strong>{statusByQ[current.id] === "correct" ? "Correct. " : "Not quite. "}</strong>
+                  {current.explanation}
+                </div>
+              )}
 
               <div className="pq-nav-buttons">
                 <button onClick={() => goTo(index - 1)} disabled={index === 0}>← Previous</button>
