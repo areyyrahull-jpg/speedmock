@@ -38,6 +38,19 @@ function transformAttemptForReview(detail) {
 }
 
 /**
+ * The saved_state column may come back as a JSON string or an object
+ * depending on how it was stored — accept both so resume never silently
+ * fails (a string used to be passed straight through and ignored).
+ */
+function parseSavedState(raw) {
+  if (!raw) return null;
+  if (typeof raw === "string") {
+    try { return JSON.parse(raw); } catch { return null; }
+  }
+  return raw;
+}
+
+/**
  * TestRunner.jsx — production version of ExamTestFlow.jsx (which was
  * a static demo with hardcoded questions). This fetches a REAL test
  * by id and wires the full pipeline:
@@ -59,7 +72,7 @@ function transformAttemptForReview(detail) {
 export default function TestRunner({ testId, userId, testType = "pyq", candidate, onExit, reviewAttemptId = null }) {
   const [language, setLanguage] = useState("en");
   const { refresh: refreshGoal } = useGoal();
-const { refetch: refetchSubscription } = useSubscription(userId);
+  const { refetch: refetchSubscription } = useSubscription(userId);
   // True from the moment handleStart begins until createAttempt resolves
   // (success or failure). Needed because setLanguage() inside handleStart
   // triggers useTestQuestions to re-fetch (language is one of its deps) —
@@ -85,6 +98,20 @@ const { refetch: refetchSubscription } = useSubscription(userId);
   const [reviewData, setReviewData] = useState(null);
   const [reviewError, setReviewError] = useState(null);
 
+  // Last fully-loaded test + questions. When the user switches language
+  // MID-TEST the hook re-fetches and `loading` flips to true. Previously
+  // that replaced the whole screen with a spinner, which UNMOUNTED
+  // TestScreen — wiping answers, timer and position (and the pause/resume
+  // state with them). We now keep TestScreen mounted on this cached copy
+  // and just show a small overlay until the new language arrives.
+  const stableRef = useRef({ test: null, questions: [] });
+  if (test && questions?.length && !loading) {
+    stableRef.current = { test, questions };
+  }
+  const switchingLang = stage === "test" && loading && !!stableRef.current.test;
+  const viewTest = switchingLang ? stableRef.current.test : test;
+  const viewQuestions = switchingLang ? stableRef.current.questions : questions;
+
   // Coming from "View Solutions" on an already-completed test in the papers
   // list — reviewAttemptId is passed straight in via the URL. Skip the whole
   // instructions/resume/start flow entirely and load review data directly.
@@ -104,7 +131,7 @@ const { refetch: refetchSubscription } = useSubscription(userId);
         setStage("review");
       } catch (err) {
         if (cancelled) return;
-        
+
         setReviewError("Couldn't load your solutions. Check your connection and try again.");
         setStage("review");
       }
@@ -129,7 +156,7 @@ const { refetch: refetchSubscription } = useSubscription(userId);
     if (stage !== "loading") return;
 
     if (attemptId) {
-      // Language was switched mid-test — questions re-fetched, stay on test screen
+      // Attempt was just created — questions re-fetched, go to the test screen
       setStage("test");
     } else if (startingRef.current) {
       // handleStart is actively in-flight: its setLanguage() call made this
@@ -148,7 +175,7 @@ const { refetch: refetchSubscription } = useSubscription(userId);
       // Without this check, retake would silently resume that stale,
       // already-completed attempt instead of starting a clean test.
       setAttemptId(existingAttempt.id);
-      setResumeState(existingAttempt.saved_state || null);
+      setResumeState(parseSavedState(existingAttempt.saved_state));
       setStage("test");
     } else {
       setStage("instructions");
@@ -181,38 +208,60 @@ const { refetch: refetchSubscription } = useSubscription(userId);
     }
   };
 
+  // Called when the test PAUSES (button, switching apps, lost internet).
+  // Saves to the server so the attempt can be resumed on any device.
+  // Failure is non-fatal: TestScreen also keeps its own copy in the browser.
   const handlePause = async (payload) => {
+    if (!attemptId) return;
     try {
       await savePauseState({ attemptId, payload, totalQuestions: questions.length });
     } catch (err) {
-      
-      // non-fatal — the user can still keep going locally this session
+      // non-fatal — progress is still saved locally in this browser
     }
   };
 
+  // Silent server auto-save while the test is running (every ~30s).
+  // Without this the server only had progress if the user pressed Pause,
+  // so closing the tab or a phone dying meant resuming from a blank test
+  // with a fresh full timer.
+  const handleProgress = async (payload) => {
+    if (!attemptId) return;
+    try {
+      await savePauseState({ attemptId, payload, totalQuestions: questions.length });
+    } catch (err) {
+      // ignore — try again at the next interval
+    }
+  };
+
+  // Returns true on success / false on failure so TestScreen knows whether
+  // it's safe to delete its local backup.
   const handleSubmit = async (payload) => {
     setStage("submitting");
     setSubmitError(null);
     try {
-  const result = await submitTestAttempt({ attemptId, test, questions, payload });
-setResult(result);
-setStage("result");
-// ...comment...
-refreshGoal();
-// Same reasoning as refreshGoal() above: useSubscription's dashboardStatus
-// (testsLocked/creditsRemaining) is cached and only refetched on mount or
-// TTL expiry — without this, a user could keep starting new tests
-// unlimited times post-submit until they manually refreshed the page.
-refetchSubscription();
+      const scored = await submitTestAttempt({ attemptId, test, questions, payload });
+      setResult(scored);
+      setStage("result");
+      refreshGoal();
+      // Same reasoning as refreshGoal() above: useSubscription's dashboardStatus
+      // (testsLocked/creditsRemaining) is cached and only refetched on mount or
+      // TTL expiry — without this, a user could keep starting new tests
+      // unlimited times post-submit until they manually refreshed the page.
+      refetchSubscription();
+      return true;
     } catch (err) {
-      
       setSubmitError("Couldn't submit your test. Check your connection and try again — your answers are safe.");
+      // The "submitting" screen unmounted TestScreen, so hand its progress
+      // back to it — otherwise it would remount blank with a full timer and
+      // the "your answers are safe" message above would be false.
+      setResumeState(payload);
       setStage("test"); // let them retry submit without losing progress
+      return false;
     }
   };
 
   /* ── LOADING ── */
-  if (stage === "loading" || loading) {
+  if (!switchingLang && (stage === "loading" || loading)) {
     return (
       <div style={{
         minHeight: "100vh", display: "flex", flexDirection: "column",
@@ -226,7 +275,7 @@ refetchSubscription();
   }
 
   /* ── ERROR (failed to load test/questions) ── */
-  if (error || !test) {
+  if (!switchingLang && (error || !test)) {
     return (
       <div style={{
         minHeight: "100vh", display: "flex", flexDirection: "column",
@@ -323,7 +372,7 @@ refetchSubscription();
             const detail = await fetchAttemptDetail(reviewAttemptId || attemptId, lang);
             setReviewData(transformAttemptForReview(detail));
           } catch (err) {
-            
+
             setReviewError("Couldn't reload solutions. Check your connection and try again.");
           }
         }}
@@ -346,17 +395,28 @@ refetchSubscription();
             {submitError}
           </div>
         )}
+        {switchingLang && (
+          <div style={{
+            position: "fixed", inset: 0, zIndex: 1450, background: "rgba(11,11,16,.8)",
+            display: "flex", alignItems: "center", justifyContent: "center",
+            color: "#f0f0f0", fontSize: 13, fontFamily: "Outfit, sans-serif",
+          }}>
+            ⏳ Switching language…
+          </div>
+        )}
         <TestScreen
           test={{
-            testName: test.testName,
-            durationMins: test.durationMins,
-            marksPerQ: test.marksPerQ,
-            negativeMarking: test.negativeMarking,
-            sections: test.sections,
-            sectional: test.sectional,
-            examId: test.examId,
-            questions,
+            id: viewTest.id,
+            testName: viewTest.testName,
+            durationMins: viewTest.durationMins,
+            marksPerQ: viewTest.marksPerQ,
+            negativeMarking: viewTest.negativeMarking,
+            sections: viewTest.sections,
+            sectional: viewTest.sectional,
+            examId: viewTest.examId,
+            questions: viewQuestions,
           }}
+          attemptId={attemptId}
           candidate={candidate}
           language={language}
           onLanguageChange={(lang) => {
@@ -364,6 +424,7 @@ refetchSubscription();
           }}
           resumeState={resumeState}
           onPause={handlePause}
+          onProgress={handleProgress}
           onSubmit={handleSubmit}
           onResume={() => {}}
         />
@@ -384,7 +445,7 @@ refetchSubscription();
           setReviewData(transformAttemptForReview(detail));
           setStage("review");
         } catch (err) {
-          
+
           setReviewError("Couldn't load your solutions. Check your connection and try again.");
           setStage("review");
         }
