@@ -1,401 +1,210 @@
-/**
- * ReferralCard.jsx
- * In-app referral section — shown after login in dashboard or settings.
- * 
- * Features:
- *  - Shows user's unique referral code + copy/share button
- *  - Progress toward next free month (X/2 friends subscribed)
- *  - List of referred friends with status (pending/converted)
- *  - Reward history
- *  - How it works steps
- *
- * Usage:
- *   import ReferralCard from "./ReferralCard";
- *   <ReferralCard />
- */
-import { useTheme } from "../../context/ThemeContext";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef, memo } from "react";
 import { useNavigate } from "react-router-dom";
+
 const API = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
+const TARGET = 2;
 
-function authHeaders() {
-  const token = localStorage.getItem("speedmock_auth_token");
-  return { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
-}
+const STEPS = [
+  { icon: "📋", n: "01", title: "Share your code", desc: "Send your referral code or link to friends preparing for SSC or Railway exams." },
+  { icon: "👥", n: "02", title: "Friends sign up", desc: "Your friend registers on SpeedMock using your code or link." },
+  { icon: "💳", n: "03", title: "They subscribe", desc: "When 2 referred friends buy a paid plan, 1 free month is added to your account automatically." },
+];
 
-/* ── CSS ──────────────────────────────────────────────────────────── */
-const CSS = `
-@keyframes rf-rise    { from{opacity:0;transform:translateY(14px)} to{opacity:1;transform:none} }
-@keyframes rf-pulse   { 0%,100%{opacity:1} 50%{opacity:.5} }
-@keyframes rf-shine   { 0%{left:-100%} 100%{left:160%} }
-@keyframes rf-pop     { 0%{transform:scale(1)} 40%{transform:scale(1.15)} 100%{transform:scale(1)} }
-@keyframes rf-shimmer { 0%{background-position:-200% 0} 100%{background-position:200% 0} }
-@keyframes rf-copied  { 0%{opacity:0;transform:translateY(4px)} 20%{opacity:1;transform:none} 80%{opacity:1} 100%{opacity:0} }
+/* ─── helpers ─── */
+const authHeaders = () => ({ Authorization: `Bearer ${localStorage.getItem("speedmock_auth_token")}` });
 
-/* wrap */
-.rf-wrap {
-  background: var(--bg2); border: 1px solid var(--b); border-radius: 22px;
-  overflow: hidden; animation: rf-rise .5s ease both; position: relative;
-}
-.rf-wrap::before {
-  content: ''; position: absolute; top: 0; left: 0; right: 0; height: 3px;
-  background: linear-gradient(90deg, #e91e8c, #a855f7, #f59e0b, #e91e8c);
-  background-size: 300%; animation: rf-shimmer 4s linear infinite;
-}
-
-/* header */
-.rf-header {
-  padding: 26px 30px 22px;
-  background: linear-gradient(135deg, rgba(233,30,140,.06), transparent 70%);
-  border-bottom: 1px solid var(--b);
-  display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 14px;
-}
-.rf-title-row { display: flex; align-items: center; gap: 14px; }
-.rf-icon {
-  width: 52px; height: 52px; border-radius: 15px; font-size: 26px;
-  background: linear-gradient(135deg, rgba(233,30,140,.18), rgba(168,85,247,.1));
-  border: 1px solid rgba(233,30,140,.3); display: flex; align-items: center; justify-content: center;
-}
-.rf-title { font-family: 'Bebas Neue', sans-serif; font-size: 1.7rem; letter-spacing: 2.5px; color: var(--t); }
-.rf-sub   { font-size: 12px; color: var(--m); margin-top: 4px; line-height: 1.6; max-width: 440px; }
-.rf-badge {
-  padding: 6px 14px; border-radius: 100px; font-size: 11px; font-weight: 700;
-  background: rgba(34,197,94,.12); color: #22c55e; border: 1px solid rgba(34,197,94,.25);
-  white-space: nowrap; margin-top: 4px; display: inline-block;
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.cssText = "position:fixed;opacity:0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
 }
 
-/* ── DASHBOARD BUTTON ── */
-.sub-dashboard-btn{
-  display:inline-flex;align-items:center;gap:8px;
-  padding:8px 16px;border-radius:10px;border:none;
-  background:linear-gradient(135deg,var(--f),var(--fl));
-  color:#fff;font-size:11px;font-weight:700;
-  cursor:pointer;font-family:'Outfit',sans-serif;
-  transition:all .3s ease;margin:0;
-  box-shadow:0 4px 16px rgba(233,30,140,.3);
-  letter-spacing:0.5px;white-space:nowrap;flex-shrink:0;
-}
-.sub-dashboard-btn:hover{
-  transform:translateY(-3px);
-  box-shadow:0 8px 24px rgba(233,30,140,.5);
-}
-.sub-dashboard-btn:active{
-  transform:translateY(-1px);
-}
-.sub-dashboard-btn-icon{
-  font-size:12px;display:flex;align-items:center;
+function maskMobile(m) {
+  if (!m) return "••••••••••";
+  const s = String(m);
+  return `${s.slice(0, 2)}••••••${s.slice(-2)}`;
 }
 
-
-
-/* code box */
-.rf-code-section { padding: 24px 30px; border-bottom: 1px solid var(--b); }
-.rf-code-label {
-  font-size: 10px; font-weight: 800; letter-spacing: 2px; text-transform: uppercase;
-  color: var(--m); margin-bottom: 12px;
-}
-.rf-code-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.rf-code-box {
-  display: flex; align-items: center; gap: 0; flex: 1; min-width: 200px; max-width: 340px;
-  background: var(--bg3); border: 1px solid rgba(233,30,140,.3); border-radius: 14px;
-  overflow: hidden; position: relative;
-}
-.rf-code-box::before {
-  content: ''; position: absolute; top: 0; left: -100%; width: 50%; height: 100%;
-  background: linear-gradient(90deg, transparent, rgba(233,30,140,.06), transparent);
-  animation: rf-shine 3s ease-in-out infinite;
-}
-.rf-code-text {
-  font-family: 'DM Mono', monospace; font-size: 1.4rem; font-weight: 700;
-  letter-spacing: 4px; color: var(--f); padding: 14px 20px; flex: 1;
-}
-.rf-copy-btn {
-  padding: 0 20px; height: 100%; background: rgba(233,30,140,.1);
-  border: none; border-left: 1px solid rgba(233,30,140,.2);
-  color: var(--f); cursor: pointer; font-size: 18px;
-  transition: background .2s; display: flex; align-items: center; justify-content: center;
-  min-height: 56px;
-}
-.rf-copy-btn:hover { background: rgba(233,30,140,.2); }
-.rf-copied-toast {
-  position: absolute; top: -34px; left: 50%; transform: translateX(-50%);
-  background: #22c55e; color: #fff; font-size: 11px; font-weight: 700;
-  padding: 4px 12px; border-radius: 8px; white-space: nowrap;
-  animation: rf-copied 1.8s ease forwards;
-}
-.rf-share-btn {
-  padding: 14px 20px; border-radius: 12px; border: 1px solid var(--b);
-  background: var(--bg3); color: var(--t); font-family: 'Outfit', sans-serif;
-  font-size: 13px; font-weight: 600; cursor: pointer; display: flex; align-items: center;
-  gap: 8px; transition: all .2s;
-}
-.rf-share-btn:hover { border-color: var(--f); color: var(--f); }
-.rf-link-row {
-  margin-top: 12px; display: flex; align-items: center; gap: 10px;
-  background: var(--bg3); border: 1px solid var(--b); border-radius: 10px; padding: 10px 14px;
-}
-.rf-link-text { font-size: 11px; color: var(--m); font-family: 'DM Mono', monospace; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rf-link-copy { font-size: 11px; color: var(--f); cursor: pointer; font-weight: 700; flex-shrink: 0; }
-.rf-link-copy:hover { color: var(--fl); }
-
-/* progress */
-.rf-progress-section { padding: 24px 30px; border-bottom: 1px solid var(--b); }
-.rf-progress-title {
-  font-size: 10px; font-weight: 800; letter-spacing: 2px; text-transform: uppercase;
-  color: var(--m); margin-bottom: 16px; display: flex; align-items: center; gap: 10px;
-}
-.rf-progress-title::after { content: ''; flex: 1; height: 1px; background: var(--b); }
-
-.rf-progress-card {
-  background: linear-gradient(135deg, rgba(233,30,140,.06), var(--bg3) 70%);
-  border: 1px solid rgba(233,30,140,.2); border-radius: 16px; padding: 20px 22px;
-  display: flex; align-items: center; gap: 20px; flex-wrap: wrap;
-}
-.rf-progress-ring-wrap { position: relative; width: 80px; height: 80px; flex-shrink: 0; }
-.rf-progress-ring { transform: rotate(-90deg); }
-.rf-progress-ring-bg  { stroke: var(--bg4, #21212e); fill: none; }
-.rf-progress-ring-fill { fill: none; stroke: url(#rfGrad); stroke-linecap: round; transition: stroke-dasharray .8s cubic-bezier(.4,0,.2,1); }
-.rf-progress-ring-text {
-  position: absolute; inset: 0; display: flex; flex-direction: column;
-  align-items: center; justify-content: center;
-}
-.rf-progress-ring-val  { font-family: 'Bebas Neue', sans-serif; font-size: 1.4rem; color: var(--f); line-height: 1; }
-.rf-progress-ring-unit { font-size: 9px; color: var(--m); font-weight: 700; letter-spacing: 1px; }
-
-.rf-progress-info { flex: 1; }
-.rf-progress-head { font-size: 15px; font-weight: 800; color: var(--t); }
-.rf-progress-desc { font-size: 12px; color: var(--m); margin-top: 4px; line-height: 1.6; }
-.rf-progress-bar-wrap { margin-top: 12px; height: 8px; background: var(--bg4, #21212e); border-radius: 100px; overflow: hidden; }
-.rf-progress-bar {
-  height: 100%; border-radius: 100px;
-  background: linear-gradient(90deg, #e91e8c, #a855f7);
-  transition: width .8s cubic-bezier(.4,0,.2,1); position: relative; overflow: hidden;
-}
-.rf-progress-bar::after {
-  content: ''; position: absolute; top: 0; left: -100%; width: 50%; height: 100%;
-  background: linear-gradient(90deg, transparent, rgba(255,255,255,.35), transparent);
-  animation: rf-shine 2s ease-in-out infinite;
-}
-.rf-progress-meta { display: flex; justify-content: space-between; font-size: 10px; color: var(--m); margin-top:5px; }
-
-/* stat row */
-.rf-stats { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 16px; }
-.rf-stat {
-  flex: 1; min-width: 100px; padding: 14px 16px; border-radius: 13px;
-  background: var(--bg3); border: 1px solid var(--b); text-align: center;
-  transition: transform .2s;
-}
-.rf-stat:hover { transform: translateY(-2px); }
-.rf-stat-val { font-family: 'Bebas Neue', sans-serif; font-size: 1.8rem; letter-spacing: 1px; color: var(--f); }
-.rf-stat-lbl { font-size: 9px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; color: var(--m); margin-top: 2px; }
-
-/* referral list */
-.rf-list-section { padding: 24px 30px; border-bottom: 1px solid var(--b); }
-.rf-list { display: flex; flex-direction: column; gap: 8px; }
-.rf-item {
-  display: flex; align-items: center; gap: 14px;
-  padding: 12px 16px; border-radius: 12px;
-  background: var(--bg3); border: 1px solid transparent;
-  transition: border-color .2s;
-}
-.rf-item:hover { border-color: var(--b); }
-.rf-item-avatar {
-  width: 38px; height: 38px; border-radius: 50%;
-  background: linear-gradient(135deg, rgba(233,30,140,.2), rgba(168,85,247,.15));
-  border: 1px solid rgba(233,30,140,.25);
-  display: flex; align-items: center; justify-content: center;
-  font-size: 16px; font-weight: 800; color: var(--f); flex-shrink: 0;
-  font-family: 'Outfit', sans-serif;
-}
-.rf-item-info { flex: 1; }
-.rf-item-name { font-size: 13px; font-weight: 700; color: var(--t); }
-.rf-item-date { font-size: 11px; color: var(--m); margin-top: 2px; }
-.rf-item-status {
-  font-size: 10px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase;
-  padding: 4px 10px; border-radius: 100px;
-}
-.rf-item-status.pending   { background: rgba(245,158,11,.12); color: #f59e0b; border: 1px solid rgba(245,158,11,.2); }
-.rf-item-status.converted { background: rgba(34,197,94,.12);  color: #22c55e; border: 1px solid rgba(34,197,94,.2); }
-
-.rf-empty {
-  text-align: center; padding: 28px 20px; color: var(--m); font-size: 13px;
-}
-.rf-empty-icon { font-size: 36px; margin-bottom: 10px; }
-
-/* how it works */
-.rf-how { padding: 24px 30px; }
-.rf-how-steps { display: grid; grid-template-columns: repeat(3,1fr); gap: 14px; margin-top: 4px; }
-.rf-step {
-  background: var(--bg3); border: 1px solid var(--b); border-radius: 14px;
-  padding: 18px 16px; text-align: center; position: relative; overflow: hidden;
-  transition: transform .2s, border-color .2s;
-}
-.rf-step:hover { transform: translateY(-3px); border-color: rgba(233,30,140,.25); }
-.rf-step-num {
-  position: absolute; top: 10px; right: 12px;
-  font-family: 'Bebas Neue', sans-serif; font-size: 2rem; color: rgba(233,30,140,.1); letter-spacing: 1px;
-}
-.rf-step-icon { font-size: 28px; margin-bottom: 10px; }
-.rf-step-title { font-size: 13px; font-weight: 800; color: var(--t); margin-bottom: 5px; }
-.rf-step-desc  { font-size: 11px; color: var(--m); line-height: 1.6; }
-
-/* reward banner */
-.rf-reward-banner {
-  margin: 20px 30px 0;
-  padding: 16px 20px; border-radius: 14px;
-  background: linear-gradient(135deg, rgba(34,197,94,.1), rgba(34,197,94,.04));
-  border: 1px solid rgba(34,197,94,.3);
-  display: flex; align-items: center; gap: 14px;
-}
-.rf-reward-icon { font-size: 28px; animation: rf-pop .6s ease; }
-.rf-reward-text { flex: 1; }
-.rf-reward-head { font-size: 14px; font-weight: 800; color: #22c55e; }
-.rf-reward-sub  { font-size: 12px; color: var(--m); margin-top: 3px; }
-
-@media(max-width:680px){
-  .rf-header,.rf-code-section,.rf-progress-section,.rf-list-section,.rf-how{padding:18px}
-  .rf-how-steps{grid-template-columns:1fr}
-  .rf-stats{gap:8px}
-  .rf-reward-banner{margin:14px 18px 0}
-}
-`;
-
-/* ── HELPERS ─────────────────────────────────────────────────────── */
-function maskMobile(mobile) {
-  if (!mobile) return "••••••••••";
-  return mobile.toString().substring(0,2) + "••••••" + mobile.toString().slice(-2);
-}
-function timeAgo(dateStr) {
-  const diff = Date.now() - new Date(dateStr).getTime();
-  const d = Math.floor(diff/86400000);
-  if (d === 0) return "Today";
-  if (d === 1) return "Yesterday";
-  if (d < 30)  return `${d} days ago`;
-  return new Date(dateStr).toLocaleDateString("en-IN", {day:"numeric",month:"short"});
+function timeAgo(d) {
+  const t = new Date(d).getTime();
+  if (!t) return "";
+  const days = Math.floor((Date.now() - t) / 86400000);
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  if (days < 30) return `${days} days ago`;
+  return new Date(t).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
 }
 
-/* ── RING SVG ─────────────────────────────────────────────────────── */
-function ProgressRing({ converted, target = 2 }) {
-  const r   = 32;
+/* ─── parts ─── */
+const ProgressRing = memo(function ProgressRing({ value, target }) {
+  const r = 32;
   const circ = 2 * Math.PI * r;
-  const pct  = Math.min(1, converted / target);
-  const dash = pct * circ;
-
+  const dash = Math.min(1, value / target) * circ;
   return (
-    <div className="rf-progress-ring-wrap">
-      <svg width="80" height="80" className="rf-progress-ring">
+    <div className="rf-ring">
+      <svg width="80" height="80" viewBox="0 0 80 80" style={{ transform: "rotate(-90deg)" }} aria-hidden>
         <defs>
           <linearGradient id="rfGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%"   stopColor="#e91e8c"/>
-            <stop offset="100%" stopColor="#a855f7"/>
+            <stop offset="0%" stopColor="#e91e8c" />
+            <stop offset="100%" stopColor="#a855f7" />
           </linearGradient>
         </defs>
-        <circle cx="40" cy="40" r={r} strokeWidth="7" className="rf-progress-ring-bg"/>
-        <circle cx="40" cy="40" r={r} strokeWidth="7"
-          className="rf-progress-ring-fill"
-          strokeDasharray={`${dash} ${circ}`}
-        />
+        <circle cx="40" cy="40" r={r} strokeWidth="7" fill="none" stroke="var(--rf-bg4)" />
+        <circle cx="40" cy="40" r={r} strokeWidth="7" fill="none" stroke="url(#rfGrad)" strokeLinecap="round"
+          strokeDasharray={`${dash} ${circ}`} style={{ transition: "stroke-dasharray .8s cubic-bezier(.4,0,.2,1)" }} />
       </svg>
-      <div className="rf-progress-ring-text">
-        <div className="rf-progress-ring-val">{converted}</div>
-        <div className="rf-progress-ring-unit">of {target}</div>
+      <div className="rf-ring-text">
+        <div className="rf-ring-val">{value}</div>
+        <div className="rf-ring-unit">of {target}</div>
       </div>
     </div>
   );
-}
+});
 
-/* ── MAIN COMPONENT ──────────────────────────────────────────────── */
+const ReferralItem = memo(function ReferralItem({ r }) {
+  const done = r.status === "converted";
+  return (
+    <div className="rf-item">
+      <div className="rf-avatar">{r.name?.charAt(0)?.toUpperCase() || "?"}</div>
+      <div className="rf-item-info">
+        <div className="rf-item-name rf-ellipsis">{r.name || "Friend"}</div>
+        <div className="rf-item-date">
+          +91 {maskMobile(r.mobile)} · Joined {timeAgo(r.created_at)}
+          {r.converted_at && ` · Subscribed ${timeAgo(r.converted_at)}`}
+        </div>
+      </div>
+      <div className={`rf-status ${done ? "converted" : "pending"}`}>{done ? "✓ Subscribed" : "Pending"}</div>
+    </div>
+  );
+});
+
+const Stat = ({ value, label, color }) => (
+  <div className="rf-stat" style={color && { borderColor: `${color}33` }}>
+    <div className="rf-stat-val" style={color && { color }}>{value}</div>
+    <div className="rf-stat-lbl">{label}</div>
+  </div>
+);
+
+/* ─── main ─── */
 export default function ReferralCard() {
-  const [data,      setData]      = useState(null);
-  const [loading,   setLoading]   = useState(true);
-  const [copied,    setCopied]    = useState(false);
-  const [copiedLink,setCopiedLink]= useState(false);
-  const [error,     setError]     = useState("");
-  const { theme } = useTheme();
-const navigate = useNavigate();
-  const BASE_URL = window.location.origin;
+  const navigate = useNavigate();
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [flash, setFlash] = useState(""); // "code" | "link" | "share" | "fail"
+  const timer = useRef();
 
-  useEffect(() => {
-    if (!document.getElementById("rf-css")) {
-      const s = document.createElement("style");
-      s.id = "rf-css"; s.textContent = CSS;
-      document.head.appendChild(s);
+  const load = useCallback(async (silent = false, signal) => {
+    if (!silent) { setLoading(true); setError(""); }
+    try {
+      const res = await fetch(`${API}/referral/me`, { headers: authHeaders(), signal });
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error();
+      setData(json);
+      setError("");
+    } catch (e) {
+      if (e.name === "AbortError") return;
+      if (!silent) setError("Couldn't load your referral data.");
+    } finally {
+      if (!silent && !signal?.aborted) setLoading(false);
     }
-    load();
   }, []);
 
-  async function load() {
-    setLoading(true);
-    try {
-      const res  = await fetch(`${API}/referral/me`, { headers: authHeaders() });
-      const json = await res.json();
-      if (json.success) setData(json);
-      else setError("Failed to load referral data");
-    } catch (err) {
-      setError("Network error");
-    } finally {
-      setLoading(false);
-    }
-  }
+  useEffect(() => {
+    const ctrl = new AbortController();
+    load(false, ctrl.signal);
+    // refresh quietly when the user returns to the tab (picks up new conversions)
+    const onVisible = () => document.visibilityState === "visible" && load(true);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      ctrl.abort();
+      clearTimeout(timer.current);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [load]);
 
-  function copyCode() {
-    if (!data?.code) return;
-    navigator.clipboard.writeText(data.code).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
-  }
+  const showFlash = useCallback((key) => {
+    setFlash(key);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setFlash(""), 2000);
+  }, []);
 
-  function copyLink() {
-    const link = `${BASE_URL}/signup?ref=${data?.code}`;
-    navigator.clipboard.writeText(link).then(() => {
-      setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2000);
-    });
-  }
+  const code = data?.code;
+  const stats = data?.stats ?? { total: 0, converted: 0, pending: 0 };
+  const referralLink = code ? `${window.location.origin}/signup?ref=${encodeURIComponent(code)}` : "";
 
-  function share() {
-    const link = `${BASE_URL}/signup?ref=${data?.code}`;
-    const text = `Join SpeedMock — India's best SSC & Railway exam prep platform! Sign up with my referral code ${data?.code} and get started free.\n\n${link}`;
+  const { cycle, nextAt, freeMonths } = useMemo(() => {
+    const c = stats.converted % TARGET;
+    return {
+      cycle: c,
+      nextAt: TARGET - c,
+      freeMonths: stats.freeMonths ?? Math.floor(stats.converted / TARGET), // prefer server value
+    };
+  }, [stats.converted, stats.freeMonths]);
+
+  const copyCode = useCallback(async () => showFlash((await copyText(code)) ? "code" : "fail"), [code, showFlash]);
+  const copyLink = useCallback(async () => showFlash((await copyText(referralLink)) ? "link" : "fail"), [referralLink, showFlash]);
+
+  const share = useCallback(async () => {
+    const text = `Join SpeedMock — India's SSC & Railway exam prep platform! Sign up with my referral code ${code} and get started.\n\n${referralLink}`;
     if (navigator.share) {
-      navigator.share({ title: "Join SpeedMock", text, url: link });
+      try { await navigator.share({ title: "Join SpeedMock", text, url: referralLink }); } catch {}
     } else {
-      navigator.clipboard.writeText(text);
-      alert("Share text copied! Paste it anywhere.");
+      showFlash((await copyText(text)) ? "share" : "fail");
     }
+  }, [code, referralLink, showFlash]);
+
+  if (loading) {
+    return (
+      <div className="rf">
+        <style>{CSS}</style>
+        <div style={{ padding: 24 }}>
+          {[80, 60, 100, 70, 55].map((w, i) => <div key={i} className="rf-skel" style={{ width: `${w}%` }} />)}
+        </div>
+      </div>
+    );
   }
 
-  if (loading) return (
-    <div className="rf-wrap" style={{padding:28}}>
-      {[80,60,100,70,55].map((w,i) => (
-        <div key={i} style={{height:14,width:`${w}%`,background:"var(--bg3)",borderRadius:8,marginBottom:14,
-          animation:"rf-shimmer 1.5s infinite linear",backgroundSize:"200% 100%"}}/>
-      ))}
-    </div>
-  );
+  if (error || !data) {
+    return (
+      <div className="rf">
+        <style>{CSS}</style>
+        <div className="rf-empty" style={{ padding: 32 }}>
+          <div>{error || "Something went wrong."}</div>
+          <button className="rf-btn" style={{ marginTop: 14 }} onClick={() => load()}>Try again</button>
+        </div>
+      </div>
+    );
+  }
 
-  if (error) return (
-    <div className="rf-wrap" style={{padding:28,textAlign:"center",color:"var(--m)"}}>
-      {error}
-    </div>
-  );
-
-  const { code, stats, referrals, pendingRewards } = data;
-  const referralLink = `${BASE_URL}/signup?ref=${code}`;
-  // Progress within current cycle of 2
-  const cycle    = stats.converted % 2;
-  const nextAt   = 2 - cycle;
-  const barPct   = (cycle / 2) * 100;
-  const totalFreeMonths = Math.floor(stats.converted / 2);
+  const referrals = data.referrals || [];
+  const head =
+    cycle === 0 && stats.converted > 0 ? "Free month earned 🎉 — invite 2 more for the next"
+    : cycle === 0 ? "Invite 2 friends to subscribe"
+    : "1 more friend to subscribe — almost there!";
 
   return (
-    <div className="rf-wrap">
+    <div className="rf">
+      <style>{CSS}</style>
 
-      {/* PENDING REWARD BANNER */}
-      {pendingRewards?.length > 0 && (
-        <div className="rf-reward-banner">
+      {data.pendingRewards?.length > 0 && (
+        <div className="rf-reward">
           <span className="rf-reward-icon">🎁</span>
-          <div className="rf-reward-text">
+          <div>
             <div className="rf-reward-head">You earned a free month!</div>
             <div className="rf-reward-sub">Your subscription has been extended by 1 month. Keep referring!</div>
           </div>
@@ -404,167 +213,238 @@ const navigate = useNavigate();
 
       {/* HEADER */}
       <div className="rf-header">
-        <div>
-          <div className="rf-title-row">
-            <div className="rf-icon">🎯</div>
-            <div>
-              <div className="rf-title">Refer & Earn</div>
-              <div className="rf-sub">
-                Invite friends to SpeedMock. When <strong style={{color:"var(--t)"}}>2 of your friends buy a subscription</strong>, you get <strong style={{color:"var(--f)"}}>1 month free</strong> — automatically added to your account.
-              </div>
-            </div>
-          </div>
-          <div className="rf-badge">
-            🎁 Every 2 paid friends = 1 free month for you
+        <div className="rf-title-row">
+          <div className="rf-icon">🎯</div>
+          <div style={{ minWidth: 0 }}>
+            <h2 className="rf-title">Refer & Earn</h2>
+            <p className="rf-sub">
+              When <strong style={{ color: "var(--rf-t)" }}>2 of your friends buy a subscription</strong>, you get{" "}
+              <strong style={{ color: "var(--rf-f)" }}>1 month free</strong>, added to your account automatically.
+            </p>
           </div>
         </div>
-        {totalFreeMonths > 0 && (
-          <div style={{textAlign:"center",flexShrink:0}}>
-            <div style={{fontFamily:"'Bebas Neue',sans-serif",fontSize:"2.5rem",color:"#22c55e",letterSpacing:2,lineHeight:1}}>{totalFreeMonths}</div>
-            <div style={{fontSize:11,color:"var(--m)",fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>Free months earned</div>
-          </div>
-        )}
-        <button className="sub-dashboard-btn" onClick={() => navigate("/dashboard")}>
-          <span className="sub-dashboard-btn-icon">📊</span>
-          Go to Dashboard
+        <button className="rf-dash" onClick={() => navigate("/dashboard")}>
+          <span aria-hidden>📊</span> Dashboard
         </button>
       </div>
 
-      {/* REFERRAL CODE */}
-      <div className="rf-code-section">
-        <div className="rf-code-label">Your Referral Code</div>
+      {/* CODE */}
+      <div className="rf-section">
+        <div className="rf-label">Your referral code</div>
         <div className="rf-code-row">
-          <div className="rf-code-box" style={{position:"relative"}}>
-            <div className="rf-code-text">{code}</div>
-            <button className="rf-copy-btn" onClick={copyCode}>
-              {copied ? "✅" : "📋"}
-            </button>
-            {copied && <div className="rf-copied-toast">Copied!</div>}
+          <div className="rf-code-wrap">
+            <div className="rf-code-box">
+              <div className="rf-code-text rf-ellipsis">{code}</div>
+              <button className="rf-copy" onClick={copyCode} aria-label="Copy referral code">{flash === "code" ? "✅" : "📋"}</button>
+            </div>
+            {flash === "code" && <div className="rf-toast">Copied!</div>}
           </div>
-          <button className="rf-share-btn" onClick={share}>
-            📤 Share
-          </button>
+          <button className="rf-btn" onClick={share}>📤 Share</button>
         </div>
 
         <div className="rf-link-row">
           <span className="rf-link-text">{referralLink}</span>
-          <span className="rf-link-copy" onClick={copyLink}>
-            {copiedLink ? "✅ Copied" : "Copy link"}
-          </span>
+          <button className="rf-link-copy" onClick={copyLink}>{flash === "link" ? "✅ Copied" : "Copy link"}</button>
         </div>
+        {flash === "share" && <div className="rf-note-ok">Share text copied. Paste it anywhere.</div>}
+        {flash === "fail" && <div className="rf-note-err">Couldn't copy. Please copy it manually.</div>}
       </div>
 
       {/* PROGRESS */}
-      <div className="rf-progress-section">
-        <div className="rf-progress-title">Progress to Next Free Month</div>
-
-        <div className="rf-progress-card">
-          <ProgressRing converted={cycle} target={2}/>
+      <div className="rf-section">
+        <div className="rf-label rf-line">Progress to next free month</div>
+        <div className="rf-progress">
+          <ProgressRing value={cycle} target={TARGET} />
           <div className="rf-progress-info">
-            <div className="rf-progress-head">
-              {cycle === 0
-                ? "Invite 2 friends to subscribe"
-                : cycle === 1
-                  ? "1 more friend to subscribe — almost there!"
-                  : "Reward unlocked! 🎉"
-              }
-            </div>
+            <div className="rf-progress-head">{head}</div>
             <div className="rf-progress-desc">
-              {nextAt > 0
-                ? `${nextAt} more friend${nextAt > 1 ? "s" : ""} need${nextAt === 1 ? "s" : ""} to buy a subscription to unlock your next free month.`
-                : "Your subscription has been extended by 1 month!"
-              }
+              {nextAt} more friend{nextAt > 1 ? "s" : ""} need{nextAt === 1 ? "s" : ""} to buy a subscription to unlock your next free month.
             </div>
-            <div className="rf-progress-bar-wrap">
-              <div className="rf-progress-bar" style={{width:`${barPct}%`}}/>
-            </div>
-            <div className="rf-progress-meta">
-              <span>{cycle}/2 this cycle</span>
-              <span>{stats.converted} total paid referrals</span>
+            <div className="rf-bar"><div style={{ width: `${(cycle / TARGET) * 100}%` }} /></div>
+            <div className="rf-meta">
+              <span>{cycle}/{TARGET} this cycle</span>
+              <span>{stats.converted} paid referrals</span>
             </div>
           </div>
         </div>
 
-        {/* stats row */}
         <div className="rf-stats">
-          <div className="rf-stat">
-            <div className="rf-stat-val">{stats.total}</div>
-            <div className="rf-stat-lbl">Friends Joined</div>
-          </div>
-          <div className="rf-stat" style={{borderColor:"rgba(34,197,94,.2)"}}>
-            <div className="rf-stat-val" style={{color:"#22c55e"}}>{stats.converted}</div>
-            <div className="rf-stat-lbl">Subscribed ✓</div>
-          </div>
-          <div className="rf-stat" style={{borderColor:"rgba(245,158,11,.2)"}}>
-            <div className="rf-stat-val" style={{color:"#f59e0b"}}>{stats.pending}</div>
-            <div className="rf-stat-lbl">Pending</div>
-          </div>
-          <div className="rf-stat" style={{borderColor:"rgba(168,85,247,.2)"}}>
-            <div className="rf-stat-val" style={{color:"#a855f7"}}>{totalFreeMonths}</div>
-            <div className="rf-stat-lbl">Free Months</div>
-          </div>
+          <Stat value={stats.total} label="Friends joined" />
+          <Stat value={stats.converted} label="Subscribed" color="#22c55e" />
+          <Stat value={stats.pending} label="Pending" color="#f59e0b" />
+          <Stat value={freeMonths} label="Free months" color="#a855f7" />
         </div>
       </div>
 
-      {/* REFERRAL LIST */}
-      <div className="rf-list-section">
-        <div className="rf-progress-title">
-          Friends You Referred
-          <span style={{color:"var(--f)",fontWeight:700,letterSpacing:0,textTransform:"none",fontSize:12}}>
-            {referrals?.length || 0} total
-          </span>
+      {/* LIST */}
+      <div className="rf-section">
+        <div className="rf-label rf-line">
+          Friends you referred
+          <span className="rf-count">{referrals.length} total</span>
         </div>
-
-        {!referrals?.length ? (
+        {referrals.length === 0 ? (
           <div className="rf-empty">
-            <div className="rf-empty-icon">👥</div>
-            <div>No referrals yet — share your code to get started!</div>
+            <div style={{ fontSize: 34, marginBottom: 8 }}>👥</div>
+            No referrals yet. Share your code to get started!
           </div>
         ) : (
           <div className="rf-list">
-            {referrals.map((r, i) => (
-              <div key={i} className="rf-item">
-                <div className="rf-item-avatar">
-                  {r.name?.charAt(0)?.toUpperCase() || "?"}
-                </div>
-                <div className="rf-item-info">
-                  <div className="rf-item-name">{r.name}</div>
-                  <div className="rf-item-date">
-                    +91 {maskMobile(r.mobile)} · Joined {timeAgo(r.created_at)}
-                    {r.converted_at && ` · Subscribed ${timeAgo(r.converted_at)}`}
-                  </div>
-                </div>
-                <div className={`rf-item-status ${r.status}`}>
-                  {r.status === "converted" ? "✓ Subscribed" : "Pending"}
-                </div>
-              </div>
-            ))}
+            {referrals.map((r, i) => <ReferralItem key={r.id ?? i} r={r} />)}
           </div>
         )}
       </div>
 
       {/* HOW IT WORKS */}
-      <div className="rf-how">
-        <div className="rf-progress-title">How It Works</div>
-        <div className="rf-how-steps">
-          {[
-            { icon:"📋", n:"01", title:"Share Your Code",   desc:"Copy your unique referral code or link and share it with friends preparing for SSC or Railway exams." },
-            { icon:"👥", n:"02", title:"Friends Sign Up",   desc:"Your friend registers on SpeedMock using your referral code or link." },
-            { icon:"💳", n:"03", title:"They Subscribe",    desc:"When 2 of your referred friends buy any paid plan, you automatically get 1 month free — no claiming needed." },
-          ].map(s => (
+      <div className="rf-section rf-last">
+        <div className="rf-label rf-line">How it works</div>
+        <div className="rf-steps">
+          {STEPS.map((s) => (
             <div key={s.n} className="rf-step">
               <div className="rf-step-num">{s.n}</div>
               <div className="rf-step-icon">{s.icon}</div>
-              <div className="rf-step-title">{s.title}</div>
-              <div className="rf-step-desc">{s.desc}</div>
+              <div>
+                <div className="rf-step-title">{s.title}</div>
+                <div className="rf-step-desc">{s.desc}</div>
+              </div>
             </div>
           ))}
         </div>
-        <div style={{marginTop:14,fontSize:11,color:"var(--m)",lineHeight:1.8,padding:"0 2px"}}>
-          ℹ️ Rewards are applied automatically when the threshold is met. Each cycle of 2 paid referrals = 1 free month, repeating infinitely. Free months stack on top of your current subscription end date.
-        </div>
+        <p className="rf-foot">
+          Rewards are applied automatically. Every 2 paid referrals = 1 free month, with no limit. Free months stack on top of your current subscription end date.
+        </p>
       </div>
-
     </div>
   );
 }
+
+/* ─── styles (static, scoped under .rf) ─── */
+const CSS = `
+.rf{
+  --rf-bg2:var(--bg2,#18181f);--rf-bg3:var(--bg3,#1e1e28);--rf-bg4:var(--bg4,#21212e);
+  --rf-b:var(--b,#32323f);--rf-t:var(--t,#fff);--rf-m:var(--m,#7a7a90);
+  --rf-f:var(--f,#e91e8c);--rf-fl:var(--fl,#ff3aaa);
+  position:relative;overflow:hidden;width:100%;
+  background:var(--rf-bg2);border:1px solid var(--rf-b);border-radius:22px;
+  color:var(--rf-t);font-family:'Outfit',sans-serif;
+  animation:rfRise .4s ease both;
+}
+.rf *,.rf *::before,.rf *::after{box-sizing:border-box}
+.rf button{font-family:inherit}
+.rf::before{content:'';position:absolute;top:0;left:0;right:0;height:3px;background:linear-gradient(90deg,#e91e8c,#a855f7,#f59e0b)}
+.rf-ellipsis{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+@keyframes rfRise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@keyframes rfShimmer{0%{background-position:-200% 0}100%{background-position:200% 0}}
+@keyframes rfToast{0%{opacity:0;transform:translate(-50%,4px)}15%,80%{opacity:1;transform:translate(-50%,0)}100%{opacity:0}}
+.rf-skel{height:14px;border-radius:8px;margin-bottom:14px;background:linear-gradient(90deg,var(--rf-bg3) 25%,var(--rf-bg4) 50%,var(--rf-bg3) 75%);background-size:200% 100%;animation:rfShimmer 1.5s infinite linear}
+
+/* header */
+.rf-header{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:26px 30px 22px;border-bottom:1px solid var(--rf-b);background:linear-gradient(135deg,rgba(233,30,140,.06),transparent 70%)}
+.rf-title-row{display:flex;align-items:flex-start;gap:14px;min-width:0}
+.rf-icon{width:52px;height:52px;border-radius:15px;font-size:26px;flex-shrink:0;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,rgba(233,30,140,.18),rgba(168,85,247,.1));border:1px solid rgba(233,30,140,.3)}
+.rf-title{font-family:'Bebas Neue',sans-serif;font-weight:400;font-size:clamp(1.4rem,5vw,1.8rem);letter-spacing:2.5px;line-height:1.1}
+.rf-sub{font-size:.8rem;color:var(--rf-m);margin-top:4px;line-height:1.6;max-width:460px}
+.rf-dash{display:inline-flex;align-items:center;gap:8px;padding:9px 16px;border:0;border-radius:10px;background:linear-gradient(135deg,var(--rf-f),var(--rf-fl));color:#fff;font-size:.74rem;font-weight:700;cursor:pointer;white-space:nowrap;flex-shrink:0;box-shadow:0 4px 16px rgba(233,30,140,.3);transition:transform .2s,box-shadow .2s}
+
+/* sections */
+.rf-section{padding:24px 30px;border-bottom:1px solid var(--rf-b)}
+.rf-last{border-bottom:0}
+.rf-label{font-size:.66rem;font-weight:800;letter-spacing:2px;text-transform:uppercase;color:var(--rf-m);margin-bottom:14px}
+.rf-line{display:flex;align-items:center;gap:10px}
+.rf-line::after{content:'';flex:1;height:1px;background:var(--rf-b);order:1}
+.rf-count{order:2;color:var(--rf-f);font-weight:700;letter-spacing:0;text-transform:none;font-size:.76rem;white-space:nowrap}
+
+/* buttons */
+.rf-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:0 20px;border-radius:12px;border:1px solid var(--rf-b);background:var(--rf-bg3);color:var(--rf-t);font-size:.82rem;font-weight:600;cursor:pointer;transition:border-color .2s,color .2s}
+.rf button:focus-visible{outline:2px solid var(--rf-fl);outline-offset:2px}
+@media(hover:hover){
+  .rf-btn:hover{border-color:var(--rf-f);color:var(--rf-f)}
+  .rf-dash:hover{transform:translateY(-2px);box-shadow:0 8px 24px rgba(233,30,140,.5)}
+  .rf-copy:hover{background:rgba(233,30,140,.2)}
+  .rf-link-copy:hover{color:var(--rf-fl)}
+  .rf-item:hover{border-color:var(--rf-b)}
+  .rf-step:hover{border-color:rgba(233,30,140,.25)}
+}
+
+/* code */
+.rf-code-row{display:flex;align-items:stretch;gap:12px}
+.rf-code-wrap{position:relative;flex:1;max-width:360px;min-width:0}
+.rf-code-box{display:flex;align-items:stretch;height:100%;background:var(--rf-bg3);border:1px solid rgba(233,30,140,.3);border-radius:14px;overflow:hidden}
+.rf-code-text{flex:1;padding:12px 18px;font-family:'DM Mono',ui-monospace,monospace;font-size:clamp(1.05rem,4.5vw,1.4rem);font-weight:700;letter-spacing:3px;color:var(--rf-f);align-self:center;user-select:all}
+.rf-copy{width:56px;flex-shrink:0;border:0;border-left:1px solid rgba(233,30,140,.2);background:rgba(233,30,140,.1);color:var(--rf-f);font-size:1.1rem;cursor:pointer;min-height:52px;transition:background .2s}
+.rf-toast{position:absolute;top:-32px;left:50%;transform:translateX(-50%);background:#22c55e;color:#fff;font-size:.7rem;font-weight:700;padding:4px 12px;border-radius:8px;white-space:nowrap;animation:rfToast 2s ease forwards;pointer-events:none}
+.rf-link-row{display:flex;align-items:center;gap:10px;margin-top:12px;padding:6px 6px 6px 14px;background:var(--rf-bg3);border:1px solid var(--rf-b);border-radius:10px}
+.rf-link-text{flex:1;min-width:0;font:.7rem 'DM Mono',ui-monospace,monospace;color:var(--rf-m);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rf-link-copy{flex-shrink:0;min-height:36px;padding:0 10px;border:0;background:none;color:var(--rf-f);font-size:.74rem;font-weight:700;cursor:pointer}
+.rf-note-ok,.rf-note-err{font-size:.76rem;margin-top:10px}
+.rf-note-ok{color:#22c55e}.rf-note-err{color:#fc8181}
+
+/* progress */
+.rf-progress{display:flex;align-items:center;gap:20px;padding:20px 22px;border-radius:16px;border:1px solid rgba(233,30,140,.2);background:linear-gradient(135deg,rgba(233,30,140,.06),var(--rf-bg3) 70%)}
+.rf-ring{position:relative;width:80px;height:80px;flex-shrink:0}
+.rf-ring-text{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.rf-ring-val{font-family:'Bebas Neue',sans-serif;font-size:1.5rem;color:var(--rf-f);line-height:1}
+.rf-ring-unit{font-size:.56rem;color:var(--rf-m);font-weight:700;letter-spacing:1px}
+.rf-progress-info{flex:1;min-width:0}
+.rf-progress-head{font-size:.94rem;font-weight:800;line-height:1.35}
+.rf-progress-desc{font-size:.76rem;color:var(--rf-m);margin-top:4px;line-height:1.6}
+.rf-bar{margin-top:12px;height:8px;background:var(--rf-bg4);border-radius:100px;overflow:hidden}
+.rf-bar div{height:100%;border-radius:100px;background:linear-gradient(90deg,#e91e8c,#a855f7);transition:width .8s cubic-bezier(.4,0,.2,1)}
+.rf-meta{display:flex;justify-content:space-between;gap:8px;font-size:.64rem;color:var(--rf-m);margin-top:5px}
+.rf-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:16px}
+.rf-stat{padding:14px 10px;border-radius:13px;background:var(--rf-bg3);border:1px solid var(--rf-b);text-align:center;min-width:0}
+.rf-stat-val{font-family:'Bebas Neue',sans-serif;font-size:1.8rem;letter-spacing:1px;color:var(--rf-f);line-height:1.1}
+.rf-stat-lbl{font-size:.58rem;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;color:var(--rf-m);margin-top:2px}
+
+/* list */
+.rf-list{display:flex;flex-direction:column;gap:8px}
+.rf-item{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:12px;background:var(--rf-bg3);border:1px solid transparent}
+.rf-avatar{width:38px;height:38px;border-radius:50%;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:1rem;font-weight:800;color:var(--rf-f);background:linear-gradient(135deg,rgba(233,30,140,.2),rgba(168,85,247,.15));border:1px solid rgba(233,30,140,.25)}
+.rf-item-info{flex:1;min-width:0}
+.rf-item-name{font-size:.84rem;font-weight:700}
+.rf-item-date{font-size:.7rem;color:var(--rf-m);margin-top:2px;line-height:1.5}
+.rf-status{flex-shrink:0;font-size:.62rem;font-weight:700;letter-spacing:1px;text-transform:uppercase;padding:4px 10px;border-radius:100px;white-space:nowrap}
+.rf-status.pending{background:rgba(245,158,11,.12);color:#f59e0b;border:1px solid rgba(245,158,11,.2)}
+.rf-status.converted{background:rgba(34,197,94,.12);color:#22c55e;border:1px solid rgba(34,197,94,.2)}
+.rf-empty{text-align:center;padding:26px 16px;color:var(--rf-m);font-size:.84rem}
+
+/* how it works */
+.rf-steps{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.rf-step{position:relative;overflow:hidden;display:flex;flex-direction:column;align-items:center;text-align:center;gap:10px;padding:18px 16px;background:var(--rf-bg3);border:1px solid var(--rf-b);border-radius:14px}
+.rf-step-num{position:absolute;top:8px;right:12px;font-family:'Bebas Neue',sans-serif;font-size:2rem;color:rgba(233,30,140,.12)}
+.rf-step-icon{font-size:1.7rem}
+.rf-step-title{font-size:.84rem;font-weight:800;margin-bottom:4px}
+.rf-step-desc{font-size:.72rem;color:var(--rf-m);line-height:1.6}
+.rf-foot{margin-top:14px;font-size:.72rem;color:var(--rf-m);line-height:1.8}
+
+/* reward banner */
+.rf-reward{display:flex;align-items:center;gap:14px;margin:20px 30px 0;padding:16px 20px;border-radius:14px;background:linear-gradient(135deg,rgba(34,197,94,.1),rgba(34,197,94,.04));border:1px solid rgba(34,197,94,.3)}
+.rf-reward-icon{font-size:1.7rem}
+.rf-reward-head{font-size:.88rem;font-weight:800;color:#22c55e}
+.rf-reward-sub{font-size:.76rem;color:var(--rf-m);margin-top:3px}
+
+/* ── tablet / mobile ── */
+@media(max-width:680px){
+  .rf{border-radius:16px}
+  .rf-header{flex-direction:column;padding:18px 16px;gap:14px}
+  .rf-icon{width:44px;height:44px;font-size:22px}
+  .rf-dash{width:100%;justify-content:center;min-height:44px}
+  .rf-section{padding:18px 16px}
+  .rf-code-row{flex-direction:column}
+  .rf-code-wrap{max-width:none}
+  .rf-btn{width:100%}
+  .rf-progress{padding:16px;gap:14px}
+  .rf-stats{grid-template-columns:repeat(2,1fr);gap:8px}
+  .rf-steps{grid-template-columns:1fr;gap:10px}
+  .rf-step{flex-direction:row;text-align:left;align-items:flex-start;padding:14px}
+  .rf-reward{margin:14px 16px 0;padding:14px}
+}
+@media(max-width:420px){
+  .rf-progress{flex-direction:column;text-align:center}
+  .rf-item{flex-wrap:wrap}
+  .rf-status{margin-left:50px}
+  .rf-code-text{letter-spacing:2px;padding:12px}
+}
+@media(prefers-reduced-motion:reduce){
+  .rf,.rf *{animation:none!important;transition:none!important}
+}
+`;
