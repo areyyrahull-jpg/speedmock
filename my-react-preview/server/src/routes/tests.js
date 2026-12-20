@@ -26,6 +26,16 @@ const requireAuth = (req, res, next) => {
 };
 const redisClient   = redis;
 
+// Express 4 does NOT catch errors thrown inside async handlers — an
+// unexpected failure (e.g. a Redis or database hiccup) would leave the
+// request hanging and, on newer Node versions, can crash the whole server.
+// Wrapping every route in this makes such failures return a clean 500.
+const route = (fn) => (req, res, next) =>
+  Promise.resolve(fn(req, res, next)).catch((err) => {
+    console.error(`[tests] ${req.method} ${req.originalUrl} failed:`, err);
+    if (!res.headersSent) res.status(500).json({ error: "Something went wrong. Please try again." });
+  });
+
 // supabaseAdmin shim — wraps pool.query into a chainable Supabase-like API
 // so all the existing .from().select().eq()... calls work without rewriting
 const supabaseAdmin = {
@@ -123,7 +133,7 @@ class QueryBuilder {
   const isUuid = typeof w.val === "string" &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(w.val);
   conds.push(`${w.col} ${w.op} $${vals.length}${isUuid ? "::uuid" : ""}`);
-});   
+});
       this._notNull.forEach(col=>conds.push(`${col} IS NOT NULL`));
       this._inList.forEach(({col,vals:v})=>{
         vals.push(v);conds.push(`${col}=ANY($${vals.length})`);
@@ -145,6 +155,72 @@ const LETTERS = ["A", "B", "C", "D"];
 const letterToIndex = (letter) => (letter ? LETTERS.indexOf(letter) : null);
 
 const UI_TYPE = { FULL: "full", PYQ: "pyq", SUBJECT_WISE: "subject", TOPIC_WISE: "topic" };
+
+/* ---------------------------------------------------------------------
+   SSC GD — English / Hindi language sections
+   ---------------------------------------------------------------------
+   A single GD test links questions from BOTH a Hindi-language section and
+   an English-language section (two different subjects, not translations).
+   The student picks ONE language when starting; the frontend then only
+   shows that language's questions. Scoring, history and review must do
+   the same, otherwise the other language's questions get counted as
+   "skipped" and show up as an extra section.
+
+   Same subject ids as UseTestQuestion.js on the frontend.
+--------------------------------------------------------------------- */
+const GD_ENGLISH_SUBJECT_ID = "9df3e91f-baf9-47ea-8d33-76dd06f4568b";
+const GD_HINDI_SUBJECT_ID   = "9ecf9a71-faff-46fa-8e53-5e1b2ead83ec";
+
+function hasGDLanguageSections(sections) {
+  const ids = new Set(sections.flatMap((s) => s.questions.map((q) => q.subject_id)));
+  return ids.has(GD_ENGLISH_SUBJECT_ID) && ids.has(GD_HINDI_SUBJECT_ID);
+}
+
+function dropSubject(sections, subjectId) {
+  return sections
+    .map((s) => ({ ...s, questions: s.questions.filter((q) => q.subject_id !== subjectId) }))
+    .filter((s) => s.questions.length > 0);
+}
+
+// SUBMIT: decide which language the student took and drop the other one.
+// Uses the `language` the frontend sends; for older clients that don't
+// send it, falls back to whichever language section the answers belong to.
+function applyGDLanguageForSubmit(sections, { language, answers }) {
+  if (!hasGDLanguageSections(sections)) return { sections, filtered: false };
+
+  let lang = language === "hi" || language === "en" ? language : null;
+  if (!lang) {
+    const subjectById = {};
+    sections.forEach((s) => s.questions.forEach((q) => { subjectById[q.id] = q.subject_id; }));
+    const answered = Object.keys(answers || {}).filter((id) => answers[id] != null);
+    const gotHindi   = answered.some((id) => subjectById[id] === GD_HINDI_SUBJECT_ID);
+    const gotEnglish = answered.some((id) => subjectById[id] === GD_ENGLISH_SUBJECT_ID);
+    lang = gotHindi && !gotEnglish ? "hi" : "en";
+  }
+
+  const exclude = lang === "hi" ? GD_ENGLISH_SUBJECT_ID : GD_HINDI_SUBJECT_ID;
+  return { sections: dropSubject(sections, exclude), filtered: true, lang };
+}
+
+// HISTORY / REVIEW: the attempt's language isn't stored, but submit only
+// writes response rows for the language that was taken — so the language
+// with response rows is the one to keep. (Attempts submitted before this
+// fix have rows for both languages and are left as they were.)
+function applyGDLanguageFromResponses(sections, responses) {
+  if (!hasGDLanguageSections(sections)) return sections;
+
+  const subjectById = {};
+  sections.forEach((s) => s.questions.forEach((q) => { subjectById[q.id] = q.subject_id; }));
+  let hasEnglish = false, hasHindi = false;
+  (responses || []).forEach((r) => {
+    if (subjectById[r.question_id] === GD_ENGLISH_SUBJECT_ID) hasEnglish = true;
+    if (subjectById[r.question_id] === GD_HINDI_SUBJECT_ID) hasHindi = true;
+  });
+
+  if (hasEnglish && !hasHindi) return dropSubject(sections, GD_HINDI_SUBJECT_ID);
+  if (hasHindi && !hasEnglish) return dropSubject(sections, GD_ENGLISH_SUBJECT_ID);
+  return sections;
+}
 
 /* ---------------------------------------------------------------------
    Helpers
@@ -407,10 +483,13 @@ function attachResponses(sections, responses, lang = "en") {
 async function buildSectionBreakdown(attempt) {
   if (attempt.test_type !== "FULL" && attempt.test_type !== "PYQ") return null;
 
-  const [sections, { data: responses }] = await Promise.all([
+  const [rawSections, { data: responses }] = await Promise.all([
     loadSections(attempt.test_type, attempt.test_id),
     supabaseAdmin.from("user_question_responses").select("question_id, selected_option, is_correct").eq("test_attempt_id", attempt.id),
   ]);
+
+  // SSC GD: only the language section the student actually took
+  const sections = applyGDLanguageFromResponses(rawSections, responses || []);
 
   return attachResponses(sections, responses || []).map(({ name, correct, wrong, skipped, total }) => ({
     name,
@@ -438,47 +517,38 @@ async function computeMaxScore(testType, testId) {
 /* ---------------------------------------------------------------------
    GET /api/tests/history
 --------------------------------------------------------------------- */
-router.get("/history", requireAuth, async (req, res) => {
-  try {
-    
+router.get("/history", requireAuth, route(async (req, res) => {
+  const { data: rows, error } = await supabaseAdmin
+    .from("user_test_attempts")
+    .select("*")
+    .eq("user_id", req.userId)
+    .not("completed_at", "is", null)
+    .order("started_at", { ascending: false });
 
-    const { data: rows, error } = await supabaseAdmin
-      .from("user_test_attempts")
-      .select("*")
-      .eq("user_id", req.userId)
-      .not("completed_at", "is", null)
-      .order("started_at", { ascending: false });
+  if (error) return res.status(500).json({ error: error.message });
+  if (!rows.length) return res.json([]);
 
-    
+  const metaMap = await fetchTestMetaMap(rows);
+  const formatted = await Promise.all(
+    rows.map(async (r) => {
+      const base = formatHistoryRow(r, metaMap);
+      if (r.test_type === "FULL" || r.test_type === "PYQ") {
+        try { base.sectionBreakdown = await buildSectionBreakdown(r); }
+        catch { base.sectionBreakdown = null; }
+      } else {
+        base.sectionBreakdown = null;
+      }
+      return base;
+    })
+  );
 
-    if (error) return res.status(500).json({ error: error.message });
-    if (!rows.length) return res.json([]);
-
-    const metaMap = await fetchTestMetaMap(rows);
-    const formatted = await Promise.all(
-      rows.map(async (r) => {
-        const base = formatHistoryRow(r, metaMap);
-        if (r.test_type === "FULL" || r.test_type === "PYQ") {
-          try { base.sectionBreakdown = await buildSectionBreakdown(r); }
-          catch { base.sectionBreakdown = null; }
-        } else {
-          base.sectionBreakdown = null;
-        }
-        return base;
-      })
-    );
-
-    res.json(formatted);
-  } catch(err) {
-    
-    res.status(500).json({ error: err.message });
-  }
-});
+  res.json(formatted);
+}));
 
 /* ---------------------------------------------------------------------
    GET /api/tests/attempts/:attemptId
 --------------------------------------------------------------------- */
-router.get("/attempts/:attemptId", requireAuth, async (req, res) => {
+router.get("/attempts/:attemptId", requireAuth, route(async (req, res) => {
   const { attemptId } = req.params;
   const lang = req.query.lang === "hi" ? "hi" : "en";
 
@@ -494,13 +564,16 @@ router.get("/attempts/:attemptId", requireAuth, async (req, res) => {
   const metaMap = await fetchTestMetaMap([attempt]);
   const meta = metaMap[`${attempt.test_type}:${attempt.test_id}`] || { title: "Untitled test", duration: 0, label: attempt.test_type };
 
-  const [sections, { data: responses }] = await Promise.all([
+  const [rawSections, { data: responses }] = await Promise.all([
     loadSections(attempt.test_type, attempt.test_id, lang),
     supabaseAdmin
       .from("user_question_responses")
       .select("question_id, selected_option, is_correct, time_spent_seconds")
       .eq("test_attempt_id", attemptId),
   ]);
+
+  // SSC GD: only the language section the student actually took
+  const sections = applyGDLanguageFromResponses(rawSections, responses || []);
 
   // Build timePerQ map from stored response data (qId -> seconds)
   const timePerQ = Object.fromEntries(
@@ -530,12 +603,12 @@ router.get("/attempts/:attemptId", requireAuth, async (req, res) => {
     sections: attachResponses(sections, responses || [], lang),
     timePerQ, // { questionId: seconds } — used by review screen per-question time badge
   });
-});
+}));
 
 /* ---------------------------------------------------------------------
    POST /api/tests/reattempt   body: { testId, testType }
 --------------------------------------------------------------------- */
-router.post("/reattempt", requireAuth, async (req, res) => {
+router.post("/reattempt", requireAuth, route(async (req, res) => {
   const { testId, testType } = req.body || {};
   if (!testId || !testType || !UI_TYPE[testType]) {
     return res.status(400).json({ error: "testId and a valid testType are required" });
@@ -566,35 +639,36 @@ router.post("/reattempt", requireAuth, async (req, res) => {
   // Frontend should route to your test-taking flow with this id, e.g.
   // navigate(`/test/take/${data.id}`)
   res.json({ attemptId: data.id });
-});
+}));
 
 /* ---------------------------------------------------------------------
    POST /api/tests/attempts/:attemptId/submit
 
-   Payload (from TestScreen.buildPayload()):
+   Payload (from TestScreen.buildPayload() via submitTestAttempt):
    {
-     answers:        { qId: optionIndex },   // null = skipped
-     timePerQ:       { qId: seconds },        // ← the per-question timer data
+     answers:        { qId: "A"|"B"|"C"|"D" },   // missing/null = skipped
+     timePerQ:       { qId: seconds },            // per-question timer data
      timeTakenSecs:  number,
      autoSubmitted:  boolean,
-     marked:         string[],
-     bookmarked:     string[],
+     language:       "en" | "hi",                 // SSC GD: which language section was taken
    }
 
    What this does:
      1. Loads the attempt + all question correct_options for this test
+        (SSC GD: only the language section the student chose)
      2. Builds one user_question_responses row per question, including
         time_spent_seconds from timePerQ — this is where the per-question
         time data lives permanently in the DB
      3. Updates user_test_attempts with score, accuracy, completed_at etc.
 --------------------------------------------------------------------- */
-router.post("/attempts/:attemptId/submit", requireAuth, async (req, res) => {
+router.post("/attempts/:attemptId/submit", requireAuth, route(async (req, res) => {
   const { attemptId } = req.params;
   const {
     answers = {},
     timePerQ = {},
     timeTakenSecs = 0,
     autoSubmitted = false,
+    language = null,
   } = req.body || {};
 
   // 1. Load the attempt (verify ownership)
@@ -618,6 +692,12 @@ router.post("/attempts/:attemptId/submit", requireAuth, async (req, res) => {
   } catch (err) {
     return res.status(500).json({ error: "loadSections failed: " + err.message });
   }
+
+  // SSC GD: keep only the language section the student took, so the other
+  // language's questions aren't counted as skipped.
+  const gd = applyGDLanguageForSubmit(sections, { language, answers });
+  sections = gd.sections;
+
   const allQuestions = sections.flatMap((s) => s.questions);  // 3. Build response rows
   const marksPerQ     = allQuestions[0] && allQuestions[0].marks != null ? allQuestions[0].marks : 1;
   const negativePerQ  = allQuestions[0] && allQuestions[0].negative_marking != null ? allQuestions[0].negative_marking : 0.25;
@@ -673,6 +753,13 @@ router.post("/attempts/:attemptId/submit", requireAuth, async (req, res) => {
   const attempted  = correct + wrong;
   const accuracy   = attempted ? Math.round((correct / attempted) * 1000) / 10 : 0;
 
+  // For GD the question count / max score seeded at attempt creation can be
+  // for the wrong language, so correct them to the language actually taken.
+  const gdTotals = gd.filtered
+    ? { total_questions: allQuestions.length, max_score: allQuestions.length * marksPerQ }
+    : {};
+  const finalMaxScore = gd.filtered ? allQuestions.length * marksPerQ : attempt.max_score;
+
   const { error: updateError } = await supabaseAdmin
     .from("user_test_attempts")
     .update({
@@ -684,6 +771,7 @@ router.post("/attempts/:attemptId/submit", requireAuth, async (req, res) => {
       accuracy,
       duration_seconds:    timeTakenSecs,
       completed_at:        new Date().toISOString(),
+      ...gdTotals,
     })
     .eq("id", attemptId);
 
@@ -751,51 +839,60 @@ router.post("/attempts/:attemptId/submit", requireAuth, async (req, res) => {
   res.json({
     attemptId,
     score: Math.max(0, score),
-    maxScore: attempt.max_score,
+    maxScore: finalMaxScore,
+    totalQuestions: allQuestions.length,
     correct, wrong, skipped, accuracy,
     timeTakenSecs,
     autoSubmitted,
   });
-});
+}));
 
 /* ---------------------------------------------------------------------
    POST /api/tests/attempts/:attemptId/pause
 
    Saves the full TestScreen state to Redis so the user can resume on
    any device. TTL: 7 days (matches session lifetime).
+   Also used for the silent ~30s auto-save while a test is running.
 
    Payload: full TestScreen.buildPayload() output.
 --------------------------------------------------------------------- */
-router.post("/attempts/:attemptId/pause", requireAuth, async (req, res) => {
+router.post("/attempts/:attemptId/pause", requireAuth, route(async (req, res) => {
   const { attemptId } = req.params;
 
   // Verify ownership before touching Redis
   const { data: attempt, error } = await supabaseAdmin
     .from("user_test_attempts")
-    .select("id")
+    .select("id, completed_at")
     .eq("id", attemptId)
     .eq("user_id", req.userId)
     .single();
 
   if (error || !attempt) return res.status(404).json({ error: "Attempt not found" });
+  // A late auto-save arriving after submit must not recreate the snapshot
+  if (attempt.completed_at) return res.status(400).json({ error: "Attempt already submitted" });
+
+  const body = req.body;
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return res.status(400).json({ error: "Invalid state" });
+  }
 
   const SEVEN_DAYS = 60 * 60 * 24 * 7;
   await redisClient.set(
     `pause:${attemptId}`,
-    JSON.stringify(req.body),
+    JSON.stringify(body),
     "EX",
     SEVEN_DAYS
   );
 
   res.json({ saved: true });
-});
+}));
 
 /* ---------------------------------------------------------------------
    GET /api/tests/attempts/:attemptId/resume
 
    Retrieves saved pause state so TestScreen can re-hydrate.
 --------------------------------------------------------------------- */
-router.get("/attempts/:attemptId/resume", requireAuth, async (req, res) => {
+router.get("/attempts/:attemptId/resume", requireAuth, route(async (req, res) => {
   const { attemptId } = req.params;
 
   // Verify ownership
@@ -813,6 +910,6 @@ router.get("/attempts/:attemptId/resume", requireAuth, async (req, res) => {
   if (!raw) return res.status(404).json({ error: "No saved state found" });
 
   res.json(JSON.parse(raw));
-});
+}));
 
 module.exports = router;
