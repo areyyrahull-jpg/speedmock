@@ -1,167 +1,154 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo, memo } from "react";
 import { useNavigate } from "react-router-dom";
-import { usePqTheme, PqThemeToggle } from "../../services/usePqTheme";
+import { PqThemeToggle } from "../../services/usePqTheme";
 import {
-  ENGLISH_MODULES, TIERS, FINGER_COLORS, FINGER_LABELS, KEYBOARD_LAYOUT,
-  UNLOCK_THRESHOLD, flattenLessons,
+  ENGLISH_MODULES, TIERS, FINGER_COLORS, FINGER_LABELS, KEYBOARD_LAYOUT, UNLOCK_THRESHOLD,
 } from "./englishLessonData";
+import { THEME_CSS, useThemeState, Stars } from "./typingShared";
 
-/* ─── helpers ─────────────────────────────────────────────────────── */
+/* ═══════════════════════════════════════════════════════════════════
+   LEVEL SYSTEM — every lesson has 7 levels of rising difficulty.
+   Level text is built from the lesson's own drills/keys, so no data
+   file changes are needed. Tweak LEVEL_SPECS to retune.
+═══════════════════════════════════════════════════════════════════ */
 const STORAGE_KEY = "speedmock_typing_progress_en";
+const LEVELS = 7;
+const LEVEL_SPECS = [
+  { name: "Warm-up",     hint: "Single keys, repeated",         wpm: 6,  guide: "full" },
+  { name: "Key pairs",   hint: "Two-key combinations",          wpm: 8,  guide: "full" },
+  { name: "Short words", hint: "Words up to 4 letters",         wpm: 12, guide: "full" },
+  { name: "Word flow",   hint: "Mixed words, keyboard only",    wpm: 16, guide: "keys" },
+  { name: "Phrases",     hint: "Longer lines, keyboard only",   wpm: 20, guide: "keys" },
+  { name: "Full drill",  hint: "The whole lesson, guide off",   wpm: 24, guide: "off" },
+  { name: "Mastery",     hint: "Extended text, strict goals",   wpm: 28, guide: "off" },
+];
+const TIER_SCALE = { beginner: 1, intermediate: 1.4, advanced: 1.8 };
+const BASE_TIER = TIERS[0].id;
 
+function goalsFor(levelNo, tierId) {
+  const base = Math.min(UNLOCK_THRESHOLD?.accuracy ?? 85, 94);
+  const pass = Math.min(base + Math.floor((levelNo - 1) / 3) * 2, 96);
+  const wpm = Math.round(LEVEL_SPECS[levelNo - 1].wpm * (TIER_SCALE[tierId] ?? 1));
+  return { pass, two: { acc: Math.min(97, pass + 3), wpm: Math.ceil(wpm * 0.7) }, three: { acc: 98, wpm } };
+}
+function starsFor(res, g) {
+  if (res.accuracy < g.pass) return 0;
+  if (res.accuracy >= g.three.acc && res.wpm >= g.three.wpm) return 3;
+  if (res.accuracy >= g.two.acc && res.wpm >= g.two.wpm) return 2;
+  return 1;
+}
+
+/* deterministic level text (same lesson → same text every time) */
+function hashSeed(s) { let h = 2166136261; for (const c of String(s)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; }
+function rng(seed) {
+  return () => {
+    seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const shuffle = (arr, r) => { const a = [...arr]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const fill = (arr, n, r) => { let out = []; while (out.length < n) out = out.concat(shuffle(arr, r)); return out.slice(0, n); };
+const trimTo = (t, max) => { if (t.length <= max) return t.trim(); const cut = t.lastIndexOf(" ", max); return t.slice(0, cut > 0 ? cut : max).trim(); };
+
+function buildLevels(lesson) {
+  const r = rng(hashSeed(lesson.id));
+  const drills = (lesson.drills || []).map((d) => String(d.content || "").trim()).filter(Boolean);
+  const all = drills.join(" ") || "the quick brown fox jumps over the lazy dog";
+  const words = [...new Set(all.split(/\s+/).filter(Boolean))];
+  const chars = [...new Set(all.replace(/\s/g, "").toLowerCase().split(""))];
+  const keys = (lesson.newKeys?.length ? lesson.newKeys : chars).filter((k) => k && k.trim()).slice(0, 8);
+  const ks = keys.length ? keys : ["f", "j"];
+  const pool = [...new Set([...ks, ...chars.filter((c) => /[a-z]/.test(c))])];
+  const short = words.filter((w) => w.length <= 4);
+  const tok = ks.map((k) => k.repeat(3));
+  const pairs = Array.from({ length: 12 }, () => {
+    const a = ks[Math.floor(r() * ks.length)], b = pool[Math.floor(r() * pool.length)];
+    return r() < 0.5 ? a + b : b + a;
+  });
+  const firstHalf = drills.slice(0, Math.max(1, Math.ceil(drills.length / 2))).join(" ");
+  return [
+    trimTo(shuffle([...tok, ...tok], r).join(" "), 60),
+    trimTo(pairs.join(" "), 90),
+    trimTo(fill(short.length >= 6 ? short : words, 12, r).join(" "), 100),
+    trimTo(fill(words, 16, r).join(" "), 130),
+    trimTo(firstHalf.length >= 40 ? firstHalf : `${firstHalf} ${fill(words, 10, r).join(" ")}`, 160),
+    trimTo(all, 220),
+    trimTo(`${fill(words, 22, r).join(" ")} ${all}`, 320),
+  ];
+}
+
+/* progress: { [lessonId]: { levels: { [n]: { stars, best:{wpm,accuracy} } } } } */
 function loadProgress() {
-  try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || {}; }
-  catch { return {}; }
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY)) || {};
+    const out = {};
+    for (const [id, e] of Object.entries(raw)) {
+      if (e?.levels) out[id] = e;
+      else if (e?.completed) // lessons finished before levels existed stay finished
+        out[id] = { levels: Object.fromEntries(Array.from({ length: LEVELS }, (_, i) => [i + 1, { stars: 1, best: e.best || null }])) };
+    }
+    return out;
+  } catch { return {}; }
 }
-function saveProgress(p) {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(p)); } catch {}
+const saveProgress = (p) => { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(p)); } catch {} };
+
+function summarize(entry) {
+  let stars = 0, passed = 0, bestWpm = null, bestAcc = null;
+  for (let n = 1; n <= LEVELS; n++) {
+    const l = entry?.levels?.[n];
+    if (!l) continue;
+    stars += l.stars || 0;
+    if ((l.stars || 0) >= 1) passed++;
+    if (l.best) { bestWpm = Math.max(bestWpm ?? 0, l.best.wpm); bestAcc = Math.max(bestAcc ?? 0, l.best.accuracy); }
+  }
+  const done = passed === LEVELS;
+  const ratio = stars / (LEVELS * 3);
+  return { stars, passed, done, bestWpm, bestAcc, overall: done ? (ratio >= 0.85 ? 3 : ratio >= 0.6 ? 2 : 1) : 0 };
 }
-function calcWPM(correctChars, elapsedSeconds) {
-  if (elapsedSeconds <= 0) return 0;
-  return Math.round((correctChars / 5) / (elapsedSeconds / 60));
-}
-function calcAcc(correct, total) {
-  if (total === 0) return 100;
-  return Math.round((correct / total) * 100);
-}
+
+/* ═══ typing guide (hands + keyboard) ═══ */
 const OPPOSITE_SHIFT = { left: "right_pinky", right: "left_pinky" };
-function fingerSideOf(finger) {
-  return finger && finger.startsWith("left") ? "left" : "right";
-}
+const fingerSideOf = (f) => (f && f.startsWith("left") ? "left" : "right");
+const LEFT_FINGERS = [
+  { f: "left_pinky", len: 50, angle: -18 }, { f: "left_ring", len: 62, angle: -7 },
+  { f: "left_middle", len: 68, angle: 3 },  { f: "left_index", len: 60, angle: 13 },
+];
+const RIGHT_FINGERS = [
+  { f: "right_index", len: 60, angle: -13 }, { f: "right_middle", len: 68, angle: -3 },
+  { f: "right_ring", len: 62, angle: 7 },    { f: "right_pinky", len: 50, angle: 18 },
+];
+const SKIN = "224,172,133";
 
-/* ─── AD SLOTS (placeholders — wire up your ad provider here) ─────── */
-function AdSlot({ label, style }) {
-  const navigate = useNavigate();
-  return (
-    <div style={{
-      display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", gap:8,
-      background:"var(--g8)", border:"1px dashed var(--g6)", borderRadius:12,
-      color:"var(--g4)", fontSize:"0.7rem", fontWeight:600, letterSpacing:1,
-      textTransform:"uppercase", ...style,
-    }}>
-      <span>{label}</span>
-      <button
-        onClick={() => navigate("/subscription")}
-        style={{
-          background:"none", border:"1px solid var(--fb)55", borderRadius:50,
-          padding:"4px 12px", color:"var(--fb)", fontSize:"0.6rem", fontWeight:700,
-          textTransform:"none", letterSpacing:"normal", cursor:"pointer",
-        }}
-      >
-        ⭐ Remove ads with Premium
-      </button>
-    </div>
-  );
-}
-
-// Shown instead of ads for subscribed users — a real, useful screen
-// rather than empty space where an ad would otherwise sit.
-function PremiumSidePanel({ doneCount, totalLessons, bestWpm, bestAccuracy }) {
-  return (
-    <div style={{
-      background:"linear-gradient(160deg,var(--g8),var(--g75))", border:"1px solid var(--fb)55",
-      borderRadius:14, padding:"18px 16px", display:"flex", flexDirection:"column", gap:14,
-    }}>
-      <div style={{ display:"flex", alignItems:"center", gap:8 }}>
-        <span style={{ fontSize:"1.1rem" }}>⭐</span>
-        <span style={{ fontSize:"0.78rem", fontWeight:800, color:"var(--fb)", letterSpacing:0.5 }}>Premium Active</span>
-      </div>
-      <div style={{ fontSize:"0.68rem", color:"var(--g4)", lineHeight:1.6 }}>
-        No ads, and every lesson is unlocked — jump to whatever you want to practice.
-      </div>
-      <div style={{ height:1, background:"var(--g6)" }} />
-      <div>
-        <div style={{ display:"flex", justifyContent:"space-between", marginBottom:4 }}>
-          <span style={{ fontSize:"0.62rem", color:"var(--g4)", textTransform:"uppercase", letterSpacing:0.5 }}>Lessons Done</span>
-          <span style={{ fontSize:"0.68rem", fontWeight:700, color:"var(--w)" }}>{doneCount}/{totalLessons}</span>
-        </div>
-        <div style={{ height:4, background:"var(--g7)", borderRadius:50, overflow:"hidden" }}>
-          <div style={{ height:"100%", width:`${totalLessons ? (doneCount/totalLessons)*100 : 0}%`, background:"linear-gradient(90deg,var(--fd),var(--fb))" }} />
-        </div>
-      </div>
-      {bestWpm != null && (
-        <div style={{ display:"flex", gap:10 }}>
-          <div style={{ flex:1, textAlign:"center", background:"var(--g8)", borderRadius:10, padding:"8px 4px" }}>
-            <div style={{ fontFamily:"'Bebas Neue',sans-serif", fontSize:"1.3rem", color:"var(--fb)" }}>{bestWpm}</div>
-            <div style={{ fontSize:"0.56rem", color:"var(--g4)", textTransform:"uppercase" }}>Best WPM</div>
-          </div>
-          <div style={{ flex:1, textAlign:"center", background:"var(--g8)", borderRadius:10, padding:"8px 4px" }}>
-            <div style={{ fontFamily:"'Bebas Neue',sans-serif", fontSize:"1.3rem", color:"#22c55e" }}>{bestAccuracy}%</div>
-            <div style={{ fontSize:"0.56rem", color:"var(--g4)", textTransform:"uppercase" }}>Best Acc</div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/* ─── TYPING GUIDE: keyboard + hand/finger indicator, per-keystroke ── */
-function TypingGuide({ nextChar, lessonKeys }) {
+const TypingGuide = memo(function TypingGuide({ nextChar, lessonKeys, mode }) {
   const lower = (nextChar || "").toLowerCase();
   const isUpper = nextChar && nextChar !== lower && /[a-z]/i.test(nextChar);
   const mainFinger = KEYBOARD_LAYOUT.keyFinger[lower] || null;
   const shiftFinger = isUpper && mainFinger ? OPPOSITE_SHIFT[fingerSideOf(mainFinger)] : null;
 
-  // order = visual left-to-right for each hand; angle fans fingers outward from the palm
-  const LEFT_FINGERS  = [
-    { f:"left_pinky",  len:50, angle:-18 },
-    { f:"left_ring",   len:62, angle:-7  },
-    { f:"left_middle", len:68, angle:3   },
-    { f:"left_index",  len:60, angle:13  },
-  ];
-  const RIGHT_FINGERS = [
-    { f:"right_index",  len:60, angle:-13 },
-    { f:"right_middle", len:68, angle:-3  },
-    { f:"right_ring",   len:62, angle:7   },
-    { f:"right_pinky",  len:50, angle:18  },
-  ];
-  const SKIN = "224,172,133"; // warm translucent base tone for inactive fingers/palm
-
-  const renderHand = (fingers, thumbSide) => (
-    <div style={{ position:"relative", width:150, height:128 }}>
-      {/* palm */}
-      <div style={{
-        position:"absolute", bottom:0, left:"50%", transform:"translateX(-50%)",
-        width:104, height:58, borderRadius:"46% 46% 34% 34%",
-        background:`linear-gradient(160deg, rgba(${SKIN},0.5), rgba(${SKIN},0.32))`,
-        border:`1px solid rgba(${SKIN},0.6)`, boxShadow:"0 6px 14px rgba(0,0,0,0.25)",
-      }} />
-      {/* thumb */}
-      <div style={{
-        position:"absolute", bottom:8, [thumbSide]:-2,
-        width:24, height:42, borderRadius:50,
-        transformOrigin:"bottom center", transform:`rotate(${thumbSide==="left"?-48:48}deg)`,
-        background: mainFinger==="thumbs" ? `linear-gradient(180deg, ${FINGER_COLORS.thumbs}, ${FINGER_COLORS.thumbs}dd)` : `rgba(${SKIN},0.4)`,
-        border: mainFinger==="thumbs" ? `1.5px solid ${FINGER_COLORS.thumbs}` : `1px solid rgba(${SKIN},0.55)`,
-        boxShadow: mainFinger==="thumbs" ? `0 0 14px ${FINGER_COLORS.thumbs}bb` : "none",
-        transition:"all 0.18s ease",
-      }} />
-      {/* fingers */}
-      <div style={{ position:"absolute", bottom:34, left:0, right:0, display:"flex", justifyContent:"center", gap:5 }}>
+  const hand = (fingers, thumbSide) => (
+    <div style={{ position: "relative", width: 150, height: 128 }}>
+      <div style={{ position: "absolute", bottom: 0, left: "50%", transform: "translateX(-50%)", width: 104, height: 58, borderRadius: "46% 46% 34% 34%",
+        background: `linear-gradient(160deg, rgba(${SKIN},0.5), rgba(${SKIN},0.32))`, border: `1px solid rgba(${SKIN},0.6)`, boxShadow: "0 6px 14px rgba(0,0,0,0.25)" }} />
+      <div style={{ position: "absolute", bottom: 8, [thumbSide]: -2, width: 24, height: 42, borderRadius: 50, transformOrigin: "bottom center",
+        transform: `rotate(${thumbSide === "left" ? -48 : 48}deg)`,
+        background: mainFinger === "thumbs" ? FINGER_COLORS.thumbs : `rgba(${SKIN},0.4)`,
+        border: mainFinger === "thumbs" ? `1.5px solid ${FINGER_COLORS.thumbs}` : `1px solid rgba(${SKIN},0.55)`,
+        boxShadow: mainFinger === "thumbs" ? `0 0 14px ${FINGER_COLORS.thumbs}bb` : "none", transition: "all .18s ease" }} />
+      <div style={{ position: "absolute", bottom: 34, left: 0, right: 0, display: "flex", justifyContent: "center", gap: 5 }}>
         {fingers.map(({ f, len, angle }) => {
           const active = f === mainFinger || f === shiftFinger;
-          const isShiftFinger = f === shiftFinger;
           const color = FINGER_COLORS[f];
-          const liftedLen = active ? len + 10 : len;
           return (
             <div key={f} title={FINGER_LABELS[f]} style={{
-              width:19, height: liftedLen, borderRadius:50,
-              transformOrigin:"bottom center",
-              transform:`rotate(${angle}deg) translateY(${active ? -6 : 0}px)`,
-              background: active
-                ? `linear-gradient(180deg, ${color}, ${color}cc)`
-                : `linear-gradient(180deg, rgba(${SKIN},0.55), rgba(${SKIN},0.32))`,
+              width: 19, height: active ? len + 10 : len, borderRadius: 50, transformOrigin: "bottom center", position: "relative",
+              transform: `rotate(${angle}deg) translateY(${active ? -6 : 0}px)`,
+              background: active ? `linear-gradient(180deg, ${color}, ${color}cc)` : `linear-gradient(180deg, rgba(${SKIN},0.55), rgba(${SKIN},0.32))`,
               border: active ? `1.5px solid ${color}` : `1px solid rgba(${SKIN},0.6)`,
-              boxShadow: active ? `0 0 16px ${color}${isShiftFinger?"88":"cc"}` : "0 2px 4px rgba(0,0,0,0.15)",
-              transition:"all 0.18s ease",
-              position:"relative",
-            }}>
-              {/* nail highlight */}
-              <div style={{
-                position:"absolute", top:3, left:"50%", transform:"translateX(-50%)",
-                width:9, height:9, borderRadius:"50%",
-                background: active ? "rgba(255,255,255,0.55)" : `rgba(${SKIN},0.7)`,
-              }} />
+              boxShadow: active ? `0 0 16px ${color}${f === shiftFinger ? "88" : "cc"}` : "0 2px 4px rgba(0,0,0,0.15)", transition: "all .18s ease" }}>
+              <div style={{ position: "absolute", top: 3, left: "50%", transform: "translateX(-50%)", width: 9, height: 9, borderRadius: "50%",
+                background: active ? "rgba(255,255,255,0.55)" : `rgba(${SKIN},0.7)` }} />
             </div>
           );
         })}
@@ -170,507 +157,603 @@ function TypingGuide({ nextChar, lessonKeys }) {
   );
 
   return (
-    <div style={{ background:"var(--g8)", border:"1.5px solid var(--g6)", borderRadius:16, padding:"20px 22px", marginBottom:18 }}>
-      <div style={{ display:"flex", alignItems:"flex-end", justifyContent:"center", gap:10, marginBottom:8 }}>
-        {renderHand(LEFT_FINGERS, "right")}
-        {renderHand(RIGHT_FINGERS, "left")}
-      </div>
-      <div style={{ textAlign:"center", marginBottom:16, minHeight:22 }}>
-        {mainFinger && (
-          <span style={{ fontSize:"0.86rem", fontWeight:700, color: FINGER_COLORS[mainFinger] }}>
-            Use: {FINGER_LABELS[mainFinger]}{shiftFinger ? ` + ${FINGER_LABELS[shiftFinger]} (Shift)` : ""}
-          </span>
-        )}
-      </div>
-      <div style={{ display:"flex", flexDirection:"column", gap:"clamp(3px,1vw,5px)", alignItems:"center", width:"100%" }}>
+    <div className="lc-guide">
+      {mode === "full" && (
+        <>
+          <div className="lc-hands">{hand(LEFT_FINGERS, "right")}{hand(RIGHT_FINGERS, "left")}</div>
+          <div className="lc-use">
+            {mainFinger && (
+              <span style={{ color: FINGER_COLORS[mainFinger] }}>
+                Use: {FINGER_LABELS[mainFinger]}{shiftFinger ? ` + ${FINGER_LABELS[shiftFinger]} (Shift)` : ""}
+              </span>
+            )}
+          </div>
+        </>
+      )}
+      <div className="lc-kb">
         {KEYBOARD_LAYOUT.rows.map((row, ri) => (
-          <div key={ri} style={{ display:"flex", gap:"clamp(2px,0.7vw,5px)" }}>
-            {row.map(k => {
-              const finger = KEYBOARD_LAYOUT.keyFinger[k] || "thumbs";
-              const color = FINGER_COLORS[finger];
-              const isNext = k === lower;
-              const inLesson = lessonKeys.includes(k);
+          <div key={ri} className="lc-kb-row">
+            {row.map((k) => {
+              const color = FINGER_COLORS[KEYBOARD_LAYOUT.keyFinger[k] || "thumbs"];
+              const isNext = k === lower, inLesson = lessonKeys.includes(k);
               return (
-                <div key={k} style={{
-                  width:"clamp(19px,6.2vw,30px)", height:"clamp(19px,6.2vw,30px)", borderRadius:"clamp(4px,1.2vw,7px)",
-                  display:"flex", alignItems:"center", justifyContent:"center", flexShrink:0,
-                  fontSize:"clamp(0.5rem,1.8vw,0.7rem)", fontWeight:700, fontFamily:"'Outfit',sans-serif", textTransform:"uppercase",
-                  background: isNext ? color : inLesson ? color+"33" : color+"14",
-                  color: isNext ? "#fff" : color,
-                  border: isNext ? `1.5px solid ${color}` : `1px solid ${color}22`,
-                  boxShadow: isNext ? `0 0 11px ${color}bb` : "none",
-                  transition:"all 0.15s",
-                }}>{k === " " ? "" : k}</div>
+                <div key={k} className="lc-key" style={{
+                  background: isNext ? color : inLesson ? color + "33" : color + "14", color: isNext ? "#fff" : color,
+                  border: isNext ? `1.5px solid ${color}` : `1px solid ${color}22`, boxShadow: isNext ? `0 0 11px ${color}bb` : "none" }}>
+                  {k === " " ? "" : k}
+                </div>
               );
             })}
           </div>
         ))}
-        <div style={{
-          width:"min(190px,80%)", height:"clamp(16px,4.5vw,22px)", marginTop:3, borderRadius:6,
-          background: lower === " " ? FINGER_COLORS.thumbs : FINGER_COLORS.thumbs+"18",
+        <div className="lc-space" style={{
+          background: lower === " " ? FINGER_COLORS.thumbs : FINGER_COLORS.thumbs + "18",
           border: lower === " " ? `1.5px solid ${FINGER_COLORS.thumbs}` : `1px solid ${FINGER_COLORS.thumbs}33`,
-          boxShadow: lower === " " ? `0 0 11px ${FINGER_COLORS.thumbs}bb` : "none",
-        }} />
+          boxShadow: lower === " " ? `0 0 11px ${FINGER_COLORS.thumbs}bb` : "none" }} />
       </div>
     </div>
   );
-}
+});
 
-/* ─── DRILL TYPING ENGINE (one drill string within a lesson) ─────── */
-const DRILL_WINDOW_WORDS = 14; // how many words stay visible ahead of the cursor
+/* ═══ one level's typing engine ═══ */
+const WINDOW_WORDS = 14;
 
-function DrillRunner({ drill, moduleColor, lessonKeys, onComplete, onFirstKeystroke }) {
+function LevelRunner({ text, lessonKeys, guideMode, onComplete }) {
   const [input, setInput] = useState("");
-  const inputRef = useRef(null);
-  const content = drill.content;
-  const startedRef = useRef(false);
+  const [focused, setFocused] = useState(false);
+  const [guideOn, setGuideOn] = useState(guideMode !== "off");
+  const ref = useRef(null);
+  const t0 = useRef(null);
 
-  useEffect(() => { setInput(""); startedRef.current = false; setTimeout(() => inputRef.current?.focus(), 60); }, [drill]);
+  useEffect(() => { const id = setTimeout(() => ref.current?.focus(), 60); return () => clearTimeout(id); }, []);
 
-  // Tokenize into words (each token keeps its trailing space so natural
-  // spacing is preserved) with each token's absolute start index into
-  // `content`, so per-character correctness checks still work against
-  // the full string regardless of which words are actually rendered.
   const tokens = useMemo(() => {
-    const re = /\S+\s*/g;
-    const out = [];
+    const re = /\S+\s*/g, out = [];
     let m;
-    while ((m = re.exec(content)) !== null) out.push({ text: m[0], start: m.index });
+    while ((m = re.exec(text)) !== null) out.push({ text: m[0], start: m.index });
     return out;
-  }, [content]);
+  }, [text]);
 
-  const currentWordIdx = useMemo(() => {
-    for (let i = 0; i < tokens.length; i++) {
-      if (input.length < tokens[i].start + tokens[i].text.length) return i;
-    }
+  const curIdx = useMemo(() => {
+    for (let i = 0; i < tokens.length; i++) if (input.length < tokens[i].start + tokens[i].text.length) return i;
     return Math.max(0, tokens.length - 1);
   }, [tokens, input.length]);
 
+  const ok = useMemo(() => { let c = 0; for (let i = 0; i < input.length; i++) if (input[i] === text[i]) c++; return c; }, [input, text]);
+
   const handleChange = (e) => {
     const val = e.target.value;
-    if (val.length > content.length) return;
-    if (val.length > 0 && !startedRef.current) { startedRef.current = true; onFirstKeystroke?.(); }
+    if (val.length > text.length) return;
+    if (val.length > 0 && !t0.current) t0.current = Date.now();
     setInput(val);
-    if (val.length === content.length) {
-      let ok = 0;
-      for (let i = 0; i < val.length; i++) if (val[i] === content[i]) ok++;
-      onComplete({ ok, total: val.length });
+    if (val.length === text.length) {
+      let good = 0;
+      for (let i = 0; i < val.length; i++) if (val[i] === text[i]) good++;
+      const secs = Math.max((Date.now() - t0.current) / 1000, 1);
+      onComplete({ wpm: Math.round(good / 5 / (secs / 60)), accuracy: Math.round((good / val.length) * 100) });
     }
   };
 
-  const nextChar = content[input.length] || "";
-
-  // Treadmill: only the current word onward is ever rendered — words
-  // fully behind the cursor simply aren't in the window, so they
-  // physically disappear rather than requiring the user to scroll.
-  const visibleTokens = tokens.slice(currentWordIdx, currentWordIdx + DRILL_WINDOW_WORDS);
-  const rendered = visibleTokens.map(tok => (
-    <span key={tok.start} style={{ display:"inline" }}>
-      {tok.text.split("").map((ch, ci) => {
-        const i = tok.start + ci;
-        let color = "var(--g4)", bg = "transparent";
-        if (i < input.length) { color = input[i] === ch ? "#22c55e" : "#fff"; bg = input[i] === ch ? "transparent" : "rgba(239,68,68,0.3)"; }
-        const cursor = i === input.length;
-        return (
-          <span key={i} style={{
-            color, background: bg,
-            borderBottom: cursor ? `2px solid ${moduleColor}` : "none",
-            fontFamily:"'Courier Prime',monospace", fontSize:"1.5rem", lineHeight:2.1,
-          }}>{ch}</span>
-        );
-      })}
-    </span>
-  ));
-
-  const progress = content.length ? Math.round((input.length / content.length) * 100) : 0;
+  const nextChar = text[input.length] || "";
+  const pct = Math.round((input.length / text.length) * 100);
+  const liveAcc = input.length ? Math.round((ok / input.length) * 100) : 100;
 
   return (
     <div>
-      <TypingGuide nextChar={nextChar} lessonKeys={lessonKeys} />
-      <div style={{ display:"flex", alignItems:"center", gap:8, marginBottom:8 }}>
-        <span style={{ fontSize:"0.6rem", fontWeight:800, letterSpacing:"1.5px", textTransform:"uppercase", color: moduleColor, background: moduleColor+"18", border:`1px solid ${moduleColor}33`, borderRadius:50, padding:"2px 10px" }}>
-          {drill.label}
-        </span>
-        <div style={{ flex:1, height:4, background:"var(--g7)", borderRadius:50, overflow:"hidden" }}>
-          <div style={{ height:"100%", width:`${progress}%`, background:`linear-gradient(90deg,${moduleColor}88,${moduleColor})`, transition:"width 0.15s" }} />
+      {guideMode !== "off" || guideOn ? (
+        <TypingGuide nextChar={nextChar} lessonKeys={lessonKeys} mode={guideMode === "off" ? "keys" : guideMode} />
+      ) : null}
+      <div className="lc-run-bar">
+        <div className="lc-bar"><div style={{ width: `${pct}%` }} /></div>
+        <span className="lc-live">{liveAcc}% acc</span>
+        {guideMode === "off" && (
+          <button className="lc-mini" onClick={() => setGuideOn((v) => !v)}>{guideOn ? "Hide guide" : "Show guide"}</button>
+        )}
+      </div>
+      <div className={`lc-text-box${focused ? " focus" : ""}`}>
+        <div className="lc-text">
+          {tokens.slice(curIdx, curIdx + WINDOW_WORDS).map((tok) => (
+            <span key={tok.start}>
+              {tok.text.split("").map((ch, ci) => {
+                const i = tok.start + ci;
+                let cls = "c";
+                if (i < input.length) cls = input[i] === ch ? "c c-ok" : "c c-bad";
+                else if (i === input.length) cls = "c c-cur";
+                return <span key={i} className={cls}>{ch}</span>;
+              })}
+            </span>
+          ))}
         </div>
+        {!focused && <div className="tp-focus-hint">Click or tap here to type</div>}
+        <textarea ref={ref} className="tp-hidden-input" value={input} onChange={handleChange}
+          onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onPaste={(e) => e.preventDefault()}
+          spellCheck={false} autoCorrect="off" autoCapitalize="off" autoComplete="off" aria-label="Typing area" />
       </div>
-      <div style={{ background:"var(--g8)", border:"1.5px solid var(--g6)", borderRadius:14, padding:"22px 24px", marginBottom:14, minHeight:"6.2em", overflow:"hidden" }}>
-        <div style={{ lineHeight:2, wordBreak:"break-word", userSelect:"none" }}>{rendered}</div>
-      </div>
-      <textarea ref={inputRef} rows={3} value={input} onChange={handleChange}
-        spellCheck={false} autoCorrect="off" autoCapitalize="off" autoComplete="off"
-        placeholder="Start typing here..."
-        style={{ width:"100%", background:"var(--g8)", border:"1.5px solid var(--g6)", borderRadius:12,
-          padding:"16px 18px", color:"#fff", fontFamily:"'Courier Prime',monospace", fontSize:"1.3rem",
-          resize:"none", outline:"none" }} />
     </div>
   );
 }
 
-/* ─── LESSON PLAYER ───────────────────────────────────────────────── */
-function LessonPlayer({ lesson, moduleColor, moduleTitle, onFinish }) {
-  const [drillIndex, setDrillIndex] = useState(0);
-  const [finished, setFinished] = useState(false);
+/* ═══ lesson player: level map + runner + result ═══ */
+function LessonPlayer({ lesson, tierId, entry, isSubscribed, nextLesson, onLevelDone, onOpenLesson }) {
+  const levelsText = useMemo(() => buildLevels(lesson), [lesson]);
+  const sum = summarize(entry);
+  const starsOf = (n) => entry?.levels?.[n]?.stars || 0;
+  const isOpen = (n) => isSubscribed || n === 1 || starsOf(n - 1) >= 1;
+
+  const firstTodo = useMemo(() => {
+    for (let n = 1; n <= LEVELS; n++) if (starsOf(n) < 1) return n;
+    return 1;
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const [levelNo, setLevelNo] = useState(firstTodo);
+  const [phase, setPhase] = useState("play");
   const [result, setResult] = useState(null);
-  const cumRef = useRef({ ok:0, total:0 });
-  const t0Ref = useRef(null);
+  const [attempt, setAttempt] = useState(0);
 
-  useEffect(() => {
-    setDrillIndex(0); setFinished(false); setResult(null);
-    cumRef.current = { ok:0, total:0 }; t0Ref.current = null;
-  }, [lesson]);
+  const goals = goalsFor(levelNo, tierId);
+  const spec = LEVEL_SPECS[levelNo - 1];
+  const text = levelsText[levelNo - 1];
+  const lessonKeys = useMemo(
+    () => (lesson.newKeys?.length ? lesson.newKeys : [...new Set(text.split(""))]),
+    [lesson, text]
+  );
 
-  const handleDrillComplete = useCallback(({ ok, total }) => {
-    cumRef.current.ok += ok;
-    cumRef.current.total += total;
+  const pick = (n) => { if (!isOpen(n)) return; setLevelNo(n); setPhase("play"); setAttempt((a) => a + 1); };
 
-    if (drillIndex < lesson.drills.length - 1) {
-      setDrillIndex(i => i + 1);
-    } else {
-      const elapsed = Math.max((Date.now() - (t0Ref.current || Date.now())) / 1000, 1);
-      const wpm = calcWPM(cumRef.current.ok, elapsed);
-      const accuracy = calcAcc(cumRef.current.ok, cumRef.current.total);
-      const r = { wpm, accuracy };
-      setResult(r); setFinished(true);
-      onFinish(r);
-    }
-  }, [drillIndex, lesson, onFinish]);
+  const handleComplete = useCallback((res) => {
+    const g = goalsFor(levelNo, tierId);
+    const stars = starsFor(res, g);
+    onLevelDone(lesson.id, levelNo, res, stars);
+    setResult({ ...res, stars });
+    setPhase("result");
+  }, [levelNo, tierId, lesson.id, onLevelDone]);
 
-  const handleFirstKeystroke = useCallback(() => {
-    if (!t0Ref.current) t0Ref.current = Date.now();
+  const hasNext = levelNo < LEVELS;
+  const lessonFinished = sum.done && result?.stars >= 1 && levelNo === LEVELS;
+
+  return (
+    <div className="lc-player">
+      <div className="tp-card lc-lhead">
+        <div>
+          <h2 className="lc-ltitle">{lesson.title}</h2>
+          <p className="lc-linst">{lesson.instruction}</p>
+        </div>
+        <div className="lc-lscore">
+          <Stars count={sum.overall} size="1.5rem" />
+          <span>{sum.stars}/{LEVELS * 3} stars · {sum.passed}/{LEVELS} levels</span>
+        </div>
+      </div>
+
+      <div className="lc-levels" role="tablist" aria-label="Levels">
+        {Array.from({ length: LEVELS }, (_, i) => {
+          const n = i + 1, open = isOpen(n);
+          return (
+            <button key={n} role="tab" aria-selected={n === levelNo} disabled={!open}
+              className={`lc-lv${n === levelNo ? " on" : ""}${starsOf(n) >= 1 ? " done" : ""}`} onClick={() => pick(n)}>
+              <span className="lc-lv-n">{open ? n : "🔒"}</span>
+              <Stars count={starsOf(n)} size=".8rem" />
+              <span className="lc-lv-name">{LEVEL_SPECS[i].name}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="lc-goals">
+        <span className="lc-goals-t">Level {levelNo} · {spec.hint}</span>
+        <span className="lc-goal"><Stars count={1} max={1} size=".8rem" /> {goals.pass}% acc</span>
+        <span className="lc-goal"><Stars count={2} max={2} size=".8rem" /> {goals.two.acc}% · {goals.two.wpm} WPM</span>
+        <span className="lc-goal"><Stars count={3} size=".8rem" /> {goals.three.acc}% · {goals.three.wpm} WPM</span>
+      </div>
+
+      {phase === "play" ? (
+        <LevelRunner key={`${levelNo}-${attempt}`} text={text} lessonKeys={lessonKeys} guideMode={spec.guide} onComplete={handleComplete} />
+      ) : (
+        <div className="tp-card lc-res">
+          <div className="lc-res-top">
+            <Stars count={result.stars} size="2.6rem" pop />
+            <div className="tp-display lc-res-t" style={{ color: result.stars ? "var(--ok)" : "var(--bad)" }}>
+              {lessonFinished ? "Lesson complete!" : result.stars === 3 ? "Perfect!" : result.stars ? "Level passed" : "Almost there"}
+            </div>
+          </div>
+          <div className="lc-res-stats">
+            <div><b style={{ color: "var(--acb)" }}>{result.wpm}</b><span>WPM</span></div>
+            <div><b style={{ color: "var(--ok)" }}>{result.accuracy}%</b><span>Accuracy</span></div>
+            <div><b>{result.stars}/3</b><span>Stars</span></div>
+          </div>
+          {result.stars === 0 && <p className="lc-res-note">You need {goals.pass}% accuracy to earn a star. Slow down and aim for clean keystrokes.</p>}
+          {result.stars > 0 && result.stars < 3 && (
+            <p className="lc-res-note">
+              {result.stars === 1 ? `Reach ${goals.two.acc}% and ${goals.two.wpm} WPM for 2 stars.` : `Reach ${goals.three.acc}% and ${goals.three.wpm} WPM for 3 stars.`}
+            </p>
+          )}
+          {lessonFinished && (
+            <div className="lc-res-final">
+              Overall rating <Stars count={summarize(entry).overall} size="1.3rem" /> · {summarize(entry).stars}/{LEVELS * 3} stars
+            </div>
+          )}
+          <div className="lc-res-actions">
+            <button className="tp-btn ghost" onClick={() => pick(levelNo)}>↻ Retry level</button>
+            {result.stars > 0 && hasNext && <button className="tp-btn primary" onClick={() => pick(levelNo + 1)}>Next level →</button>}
+            {lessonFinished && nextLesson && <button className="tp-btn primary" onClick={() => onOpenLesson(nextLesson)}>Next lesson →</button>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ═══ side panels ═══ */
+function AdSlot({ h }) {
+  const navigate = useNavigate();
+  return (
+    <div className="lc-ad" style={{ height: h }}>
+      <span>Ad space</span>
+      <button onClick={() => navigate("/subscription")}>⭐ Remove ads with Premium</button>
+    </div>
+  );
+}
+
+function PremiumPanel({ doneCount, total, starsEarned, starsMax }) {
+  return (
+    <div className="lc-prem">
+      <div className="lc-prem-h">⭐ Premium active</div>
+      <p>No ads, and every lesson and level is unlocked.</p>
+      <div className="lc-prem-row"><span>Lessons done</span><b>{doneCount}/{total}</b></div>
+      <div className="lc-bar"><div style={{ width: `${total ? (doneCount / total) * 100 : 0}%` }} /></div>
+      <div className="lc-prem-row"><span>Stars</span><b>{starsEarned}/{starsMax}</b></div>
+    </div>
+  );
+}
+
+const LessonCard = memo(function LessonCard({ lesson, sum, unlocked, color, onClick }) {
+  return (
+    <button className={`lc-lesson${unlocked ? "" : " locked"}${sum.done ? " done" : ""}`} onClick={() => onClick(lesson, unlocked)}>
+      <div className="lc-lesson-top">
+        <span className="lc-lesson-ic">{sum.done ? "✅" : unlocked ? "▶️" : "🔒"}</span>
+        <span className="lc-lesson-t" style={sum.passed ? { color } : undefined}>{lesson.title}</span>
+      </div>
+      <div className="lc-lesson-mid">
+        <Stars count={sum.overall} size="1.05rem" />
+        <span>{sum.stars}/{LEVELS * 3}</span>
+      </div>
+      <div className="lc-lesson-bot">
+        {unlocked ? (
+          <>
+            <span>{sum.passed}/{LEVELS} levels</span>
+            {sum.bestWpm != null && <span>Best {sum.bestWpm} WPM</span>}
+          </>
+        ) : <span>Complete the previous lesson</span>}
+      </div>
+    </button>
+  );
+});
+
+/* ═══ main ═══ */
+export default function EnglishLessonCourse({ onBack, isSubscribed = false, themeState }) {
+  const [theme, setTheme] = useThemeState(themeState);
+  const navigate = useNavigate();
+  const [progress, setProgress] = useState(loadProgress);
+  const [activeTier, setActiveTier] = useState(BASE_TIER);
+  const [activeModuleId, setActiveModuleId] = useState(null);
+  const [activeLessonId, setActiveLessonId] = useState(null);
+  const [notice, setNotice] = useState("");
+  const noticeTimer = useRef();
+
+  const flash = useCallback((msg) => {
+    setNotice(msg);
+    clearTimeout(noticeTimer.current);
+    noticeTimer.current = setTimeout(() => setNotice(""), 4000);
+  }, []);
+  useEffect(() => () => clearTimeout(noticeTimer.current), []);
+
+  const lessonsByTier = useMemo(() => {
+    const m = {};
+    ENGLISH_MODULES.forEach((mod) => { (m[mod.tier] = m[mod.tier] || []).push(...mod.lessons); });
+    return m;
+  }, []);
+  const lessonMeta = useMemo(() => {
+    const m = {};
+    ENGLISH_MODULES.forEach((mod) => mod.lessons.forEach((l) => { m[l.id] = { lesson: l, mod }; }));
+    return m;
   }, []);
 
-  const lessonKeys = lesson.newKeys && lesson.newKeys.length
-    ? lesson.newKeys
-    : (lesson.drills[drillIndex]?.content.split("").filter((c,i,a)=>a.indexOf(c)===i) || []);
+  const sums = useMemo(() => {
+    const m = {};
+    for (const id of Object.keys(lessonMeta)) m[id] = summarize(progress[id]);
+    return m;
+  }, [progress, lessonMeta]);
 
-  const handleRestart = () => {
-    setDrillIndex(0); setFinished(false); setResult(null);
-    cumRef.current = { ok:0, total:0 }; t0Ref.current = null;
-  };
+  const tierComplete = useCallback((tierId) => (lessonsByTier[tierId] || []).every((l) => sums[l.id]?.done), [lessonsByTier, sums]);
+  const baseDone = tierComplete(BASE_TIER);
+  const tierUnlocked = (tierId) => isSubscribed || tierId === BASE_TIER || baseDone;
 
-  return (
-    <div>
-      {/* topbar — mirrors the "Lesson Name - Screen X of N" strip */}
-      <div style={{
-        display:"flex", alignItems:"center", gap:10, background:"var(--g75)", border:"1px solid var(--g6)",
-        borderRadius:12, padding:"9px 14px", marginBottom:14,
-      }}>
-        <span style={{ fontSize:"0.78rem", fontWeight:700, color:"var(--w)" }}>{moduleTitle}</span>
-        <span style={{ color:"var(--g4)", fontSize:"0.7rem" }}>—</span>
-        <span style={{ fontSize:"0.72rem", color:"var(--g4)" }}>
-          {finished ? "Complete" : `Screen ${drillIndex+1} of ${lesson.drills.length}`}
-        </span>
-        <button onClick={handleRestart} title="Restart lesson" style={{
-          marginLeft:"auto", background:"none", border:"1px solid var(--g6)", borderRadius:8,
-          padding:"4px 10px", color:"var(--g3)", fontSize:"0.7rem", fontWeight:600, cursor:"pointer",
-          display:"flex", alignItems:"center", gap:5,
-        }}>↺ Restart</button>
-      </div>
+  const isLessonUnlocked = useCallback((lesson, tierId) => {
+    if (isSubscribed) return true;
+    if (tierId !== BASE_TIER && !baseDone) return false;
+    const list = lessonsByTier[tierId] || [];
+    const i = list.findIndex((l) => l.id === lesson.id);
+    return i <= 0 || !!sums[list[i - 1].id]?.done;
+  }, [isSubscribed, baseDone, lessonsByTier, sums]);
 
-      {finished && result ? (
-        (() => {
-          const pass = result.accuracy >= UNLOCK_THRESHOLD.accuracy;
-          return (
-            <div style={{ textAlign:"center", padding:"20px 10px" }}>
-              <div style={{ fontSize:"2.6rem", marginBottom:8 }}>{pass ? "✅" : "💪"}</div>
-              <div style={{ fontFamily:"'Bebas Neue',sans-serif", fontSize:"1.6rem", letterSpacing:2, color: pass ? "#22c55e" : "#ef4444", marginBottom:16 }}>
-                {pass ? "Lesson Complete" : "Almost There"}
-              </div>
-              <div style={{ display:"flex", border:"1px solid var(--g6)", borderRadius:12, overflow:"hidden", marginBottom:16 }}>
-                <div style={{ flex:1, padding:"14px 6px", borderRight:"1px solid var(--g6)" }}>
-                  <div style={{ fontFamily:"'Bebas Neue',sans-serif", fontSize:"1.8rem", color: moduleColor }}>{result.wpm}</div>
-                  <div style={{ fontSize:"0.6rem", color:"var(--g4)", textTransform:"uppercase", letterSpacing:1 }}>WPM</div>
-                </div>
-                <div style={{ flex:1, padding:"14px 6px" }}>
-                  <div style={{ fontFamily:"'Bebas Neue',sans-serif", fontSize:"1.8rem", color:"#22c55e" }}>{result.accuracy}%</div>
-                  <div style={{ fontSize:"0.6rem", color:"var(--g4)", textTransform:"uppercase", letterSpacing:1 }}>Accuracy</div>
-                </div>
-              </div>
-              {!pass && (
-                <div style={{ fontSize:"0.76rem", color:"var(--g4)", marginBottom:14, lineHeight:1.6 }}>
-                  Aim for {UNLOCK_THRESHOLD.accuracy}%+ accuracy to unlock the next lesson.
-                </div>
-              )}
-              <button onClick={handleRestart} style={{
-                background: moduleColor+"18", border:`1px solid ${moduleColor}55`, color: moduleColor,
-                borderRadius:10, padding:"9px 18px", fontSize:"0.8rem", fontWeight:700, cursor:"pointer",
-              }}>↺ Try Again</button>
-            </div>
-          );
-        })()
-      ) : (
-        <>
-          <p style={{ fontSize:"0.8rem", color:"var(--g3)", lineHeight:1.6, marginBottom:14 }}>{lesson.instruction}</p>
-          <div style={{ display:"flex", gap:6, marginBottom:14 }}>
-            {lesson.drills.map((d,i) => (
-              <div key={i} style={{ flex:1, height:4, borderRadius:50, background: i < drillIndex ? moduleColor : i === drillIndex ? moduleColor+"55" : "var(--g6)" }} />
-            ))}
-          </div>
-          <DrillRunner key={drillIndex} drill={lesson.drills[drillIndex]} moduleColor={moduleColor} lessonKeys={lessonKeys} onComplete={handleDrillComplete} onFirstKeystroke={handleFirstKeystroke} />
-        </>
-      )}
-    </div>
-  );
-}
+  // open the module that holds the next unfinished lesson
+  const pickModule = useCallback((tierId) => {
+    const mods = ENGLISH_MODULES.filter((m) => m.tier === tierId);
+    return (mods.find((m) => m.lessons.some((l) => !sums[l.id]?.done)) || mods[0])?.id ?? null;
+  }, [sums]);
+  useEffect(() => { setActiveModuleId(pickModule(BASE_TIER)); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-/* ─── LESSON LIST CARD (typing.com-style stat card) ───────────────── */
-function LessonCard({ lesson, moduleColor, unlocked, active, stats, onClick }) {
-  const done = !!stats?.completed;
-  return (
-    <div onClick={() => unlocked && onClick()} style={{
-      background: active ? moduleColor+"14" : "var(--g8)",
-      border: `1.5px solid ${active ? moduleColor+"66" : "var(--g6)"}`,
-      borderRadius:14, padding:"12px 14px", marginBottom:8,
-      cursor: unlocked ? "pointer" : "not-allowed", opacity: unlocked ? 1 : 0.45,
-      transition:"all 0.15s",
-    }}>
-      <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom: stats?.best ? 8 : 0 }}>
-        <span style={{ fontSize:"0.9rem" }}>{done ? "✅" : unlocked ? "▶️" : "🔒"}</span>
-        <span style={{ fontSize:"0.82rem", fontWeight:700, color: active ? moduleColor : "var(--w)" }}>{lesson.title}</span>
-      </div>
-      {stats?.best && (
-        <div style={{ display:"flex", gap:14, paddingLeft:24 }}>
-          <span style={{ fontSize:"0.66rem", color:"var(--g4)" }}>Speed: <b style={{ color:"var(--g2)" }}>{stats.best.wpm} WPM</b></span>
-          <span style={{ fontSize:"0.66rem", color:"var(--g4)" }}>Acc: <b style={{ color:"var(--g2)" }}>{stats.best.accuracy}%</b></span>
-        </div>
-      )}
-    </div>
-  );
-}
+  const totals = useMemo(() => {
+    const ids = Object.keys(lessonMeta);
+    return {
+      lessons: ids.length,
+      done: ids.filter((id) => sums[id].done).length,
+      stars: ids.reduce((a, id) => a + sums[id].stars, 0),
+      starsMax: ids.length * LEVELS * 3,
+    };
+  }, [sums, lessonMeta]);
 
-/* ─── MAIN COURSE COMPONENT ───────────────────────────────────────── */
-export default function EnglishLessonCourse({ onBack, isSubscribed = false }) {
-  const [theme, setTheme] = usePqTheme();
-  const [progress, setProgress] = useState(() => loadProgress());
-  const flat = useMemo(() => flattenLessons(ENGLISH_MODULES), []);
-  const [activeTier, setActiveTier] = useState("beginner");
-  const [activeModuleId, setActiveModuleId] = useState(
-    ENGLISH_MODULES.find(m => m.tier === "beginner")?.id
-  );
-  const [activeLessonId, setActiveLessonId] = useState(null);
-
-  const completedIds = useMemo(() => Object.keys(progress).filter(id => progress[id]?.completed), [progress]);
-
-  const isUnlocked = useCallback((lessonId) => {
-    if (isSubscribed) return true; // premium: jump to any lesson, whenever
-    const idx = flat.findIndex(l => l.id === lessonId);
-    if (idx <= 0) return true;
-    return completedIds.includes(flat[idx-1].id);
-  }, [flat, completedIds, isSubscribed]);
-
-  const modulesInTier = ENGLISH_MODULES.filter(m => m.tier === activeTier);
-  const activeModule = ENGLISH_MODULES.find(m => m.id === activeModuleId);
-  const activeLesson = activeModule?.lessons.find(l => l.id === activeLessonId);
-
-  const handleFinish = (result) => {
-    const pass = result.accuracy >= UNLOCK_THRESHOLD.accuracy;
-    setProgress(prev => {
-      const next = { ...prev, [activeLessonId]: { completed: pass || prev[activeLessonId]?.completed, best: result } };
+  const handleLevelDone = useCallback((lessonId, levelNo, res, stars) => {
+    setProgress((prev) => {
+      const entry = prev[lessonId] || { levels: {} };
+      const old = entry.levels[levelNo] || { stars: 0, best: null };
+      const best = !old.best || res.wpm > old.best.wpm ? { wpm: res.wpm, accuracy: res.accuracy } : old.best;
+      const next = { ...prev, [lessonId]: { ...entry, levels: { ...entry.levels, [levelNo]: { stars: Math.max(old.stars, stars), best } } } };
       saveProgress(next);
       return next;
     });
-  };
+  }, []);
 
-  const totalLessons = flat.length;
-  const doneCount = completedIds.length;
+  const openLesson = useCallback((lesson, unlocked, tierId) => {
+    if (unlocked) { setActiveLessonId(lesson.id); window.scrollTo?.({ top: 0 }); return; }
+    const list = lessonsByTier[tierId] || [];
+    const prev = list[list.findIndex((l) => l.id === lesson.id) - 1];
+    flash(tierId !== BASE_TIER && !baseDone
+      ? "Complete every Beginner lesson to unlock this level."
+      : `Finish “${prev?.title ?? "the previous lesson"}” with every level passed to unlock this lesson.`);
+  }, [lessonsByTier, baseDone, flash]);
 
-  const bestStats = useMemo(() => {
-    const bests = Object.values(progress).map(p => p.best).filter(Boolean);
-    if (!bests.length) return { bestWpm: null, bestAccuracy: null };
-    return {
-      bestWpm: Math.max(...bests.map(b => b.wpm)),
-      bestAccuracy: Math.max(...bests.map(b => b.accuracy)),
-    };
-  }, [progress]);
+  const side = isSubscribed
+    ? <PremiumPanel doneCount={totals.done} total={totals.lessons} starsEarned={totals.stars} starsMax={totals.starsMax} />
+    : <><AdSlot h={250} /><AdSlot h={380} /></>;
 
-  const tierDoneCount = (tierId) => {
-    const lessons = ENGLISH_MODULES.filter(m => m.tier === tierId).flatMap(m => m.lessons);
-    return { done: lessons.filter(l => completedIds.includes(l.id)).length, total: lessons.length };
-  };
-
-  const sharedStyles = `
-    @import url('https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Outfit:wght@300;400;500;600;700;800&display=swap');
-    *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
-    :root{
-      --f:#e91e8c;--fb:#ff3aaa;--fd:#b5005f;
-      --g9:#0e0e12;--g8:#18181f;--g75:#1e1e28;--g7:#252532;--g6:#32323f;--g4:#7a7a90;--g3:#9a9ab0;--g2:#c8c8d8;--w:#ffffff;
-    }
-    [data-pqtheme="light"]{--g9:#f5f5f8;--g8:#ffffff;--g75:#eeeef4;--g7:#e4e4ec;--g6:#d4d4df;--g4:#6b6b80;--g3:#5a5a70;--g2:#1a1a2e;--w:#1a1a2e;--f:#c026d3;--fb:#d946ef;--fd:#9c1abf;}
-    [data-pqtheme="yellow"]{--g9:#f4ecd8;--g8:#ede0c4;--g75:#e8dab8;--g7:#ddd0a8;--g6:#d0c090;--g4:#7a6a50;--g3:#5a4a34;--g2:#2e1f0a;--w:#2e1f0a;--f:#b45309;--fb:#d97706;--fd:#92400e;}
-    body{background:var(--g9);font-family:'Outfit',sans-serif;}
-    @keyframes fadeUp{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:translateY(0)}}
-    ::-webkit-scrollbar{width:5px}::-webkit-scrollbar-track{background:var(--g8)}::-webkit-scrollbar-thumb{background:var(--f)44;border-radius:3px}
-    .page{min-height:100vh;background:var(--g9);padding-bottom:60px;color:var(--g2);
-      background-image:radial-gradient(ellipse 60% 35% at 50% 0%,rgba(233,30,140,0.07) 0%,transparent 55%);}
-    .pq-theme-toggle{display:flex;align-items:center;gap:3px;background:var(--g8);border:1px solid var(--g6);border-radius:999px;padding:3px;flex-shrink:0}
-    .pq-theme-btn{width:30px;height:30px;border-radius:50%;border:none;background:transparent;cursor:pointer;font-size:14px;display:flex;align-items:center;justify-content:center;opacity:.5;transition:opacity .15s,background .15s;font-family:sans-serif}
-    .pq-theme-btn:hover{opacity:.85}
-    .pq-theme-btn.active{opacity:1;background:rgba(255,255,255,.1);box-shadow:0 0 0 1px var(--g6)}
-    .lc-browse-shell{display:grid;grid-template-columns:200px 1fr;gap:18px;padding:0 3%;align-items:start;}
-    @media(max-width:800px){.lc-browse-shell{grid-template-columns:1fr;}}
-    .lc-tier-row{display:flex;gap:10px;margin-bottom:16px;flex-wrap:wrap;}
-    .lc-tier-btn{flex:1;min-width:150px;text-align:left;padding:12px 14px;border-radius:12px;border:1.5px solid var(--g6);
-      background:var(--g8);color:var(--g3);font-family:'Outfit',sans-serif;font-weight:700;font-size:0.82rem;
-      cursor:pointer;transition:all 0.15s;}
-    .lc-tier-btn--active{border-color:var(--fb);color:var(--fb);background:rgba(233,30,140,0.08);}
-    .lc-module-card{background:var(--g8);border:1px solid var(--g6);border-radius:16px;margin-bottom:14px;overflow:hidden;}
-    .lc-module-head{padding:14px 16px;display:flex;align-items:center;gap:10px;cursor:pointer;}
-    .lc-lessons-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;padding:0 14px 14px;}
-    .lc-play-topbar{position:sticky;top:0;z-index:40;display:flex;align-items:center;gap:12px;padding:12px 4%;
-      background:rgba(14,14,18,0.94);backdrop-filter:blur(10px);border-bottom:1px solid var(--g6);}
-    [data-pqtheme="light"] .lc-play-topbar{background:rgba(245,245,248,0.94);}
-    .lc-play-shell{display:grid;grid-template-columns:150px 1fr;gap:20px;padding:20px 2%;align-items:start;}
-    @media(max-width:900px){.lc-play-shell{grid-template-columns:1fr;}}
-  `;
-
-  /* ── FULL-SCREEN PLAY VIEW ─────────────────────────────────────── */
-  if (activeLesson) {
-    const idx = flat.findIndex(l => l.id === activeLesson.id);
+  /* ── PLAY VIEW ── */
+  const meta = activeLessonId ? lessonMeta[activeLessonId] : null;
+  if (meta) {
+    const { lesson, mod } = meta;
+    const list = lessonsByTier[mod.tier] || [];
+    const idx = list.findIndex((l) => l.id === lesson.id);
+    const nxt = list[idx + 1];
+    const nextOk = nxt && isLessonUnlocked(nxt, mod.tier) ? nxt : null;
     return (
-      <>
-        <style>{sharedStyles}</style>
-        <div className="page" data-pqtheme={theme}>
-          <div className="lc-play-topbar">
-            <button onClick={() => setActiveLessonId(null)} style={{ background:"none", border:"none", color:"var(--g4)", fontFamily:"'Outfit',sans-serif", fontSize:"0.8rem", fontWeight:600, cursor:"pointer" }}>
-              ← All Lessons
-            </button>
-            <span style={{ color:"var(--g6)" }}>|</span>
-            <span style={{ fontSize:"0.78rem", fontWeight:700, color:"var(--w)" }}>{activeModule.title}</span>
-            <span style={{ fontSize:"0.72rem", color:"var(--g4)" }}>Lesson {idx+1} of {flat.length}</span>
-            <div style={{ marginLeft:"auto" }}>
-              <PqThemeToggle theme={theme} setTheme={setTheme} />
-            </div>
-          </div>
-
-          <div className="lc-play-shell">
-            <div style={{ position:"sticky", top:70, display:"flex", flexDirection:"column", gap:12 }}>
-              {isSubscribed ? (
-                <PremiumSidePanel doneCount={doneCount} totalLessons={totalLessons} bestWpm={bestStats.bestWpm} bestAccuracy={bestStats.bestAccuracy} />
-              ) : (
-                <>
-                  <AdSlot label="Ad Space" style={{ height:250 }} />
-                  <AdSlot label="Ad Space" style={{ height:400 }} />
-                </>
-              )}
-            </div>
-            <div style={{ maxWidth:1040, width:"100%", margin:"0 auto" }}>
-              <LessonPlayer key={activeLesson.id} lesson={activeLesson} moduleColor={activeModule.color} moduleTitle={activeLesson.title} onFinish={handleFinish} />
-            </div>
-          </div>
+      <div className="tp" data-pqtheme={theme}>
+        <style>{THEME_CSS}{CSS}</style>
+        <div className="lc-play-top">
+          <button className="tp-back" onClick={() => setActiveLessonId(null)}>← All lessons</button>
+          <span className="lc-crumb"><b>{mod.title}</b> · Lesson {idx + 1} of {list.length}</span>
+          <div style={{ marginLeft: "auto" }}><PqThemeToggle theme={theme} setTheme={setTheme} /></div>
         </div>
-      </>
+        <div className="lc-wrap lc-shell">
+          <aside className="lc-side">{side}</aside>
+          <LessonPlayer key={lesson.id} lesson={lesson} tierId={mod.tier} entry={progress[lesson.id]} isSubscribed={isSubscribed}
+            nextLesson={nextOk} onLevelDone={handleLevelDone} onOpenLesson={(l) => setActiveLessonId(l.id)} />
+        </div>
+        {!isSubscribed && <div className="lc-adbar"><AdSlot h={60} /></div>}
+      </div>
     );
   }
 
-  /* ── BROWSE VIEW (tiers → modules → lessons, no player) ────────── */
+  /* ── BROWSE VIEW ── */
+  const modules = ENGLISH_MODULES.filter((m) => m.tier === activeTier);
   return (
-    <>
-      <style>{sharedStyles}</style>
-
-      <div className="page" data-pqtheme={theme}>
-        <div style={{ padding:"16px 3% 0" }}>
-          <button onClick={onBack} style={{ background:"none", border:"none", color:"var(--g4)", fontFamily:"'Outfit',sans-serif", fontSize:"0.8rem", fontWeight:600, cursor:"pointer" }}>
-            ← Back to English Typing
-          </button>
+    <div className="tp" data-pqtheme={theme}>
+      <style>{THEME_CSS}{CSS}</style>
+      <div className="lc-wrap">
+        <div className="lc-top">
+          <button className="tp-back" onClick={onBack}>← Back to English Typing</button>
+          <PqThemeToggle theme={theme} setTheme={setTheme} />
         </div>
 
-        <div style={{ padding:"18px 3% 24px", animation:"fadeUp 0.5s ease both" }}>
-          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", flexWrap:"wrap", gap:14 }}>
-            <div>
-              <h1 style={{ fontFamily:"'Bebas Neue',sans-serif", fontSize:"clamp(2.2rem,5vw,3.6rem)", letterSpacing:3, color:"var(--w)", lineHeight:1, marginBottom:8 }}>
-                Practice Course
-              </h1>
-              <p style={{ fontSize:"0.84rem", color:"var(--g4)", maxWidth:460, lineHeight:1.6 }}>
-                A lesson-by-lesson foundation, one key at a time — with the correct finger shown on every keystroke.
-              </p>
+        <header className="lc-hero">
+          <h1 className="lc-title">Practice Course</h1>
+          <p className="lc-sub">Each lesson has 7 levels that get harder as you go. Earn up to 3 stars per level, with the right finger shown on every keystroke.</p>
+          <div className="lc-overall">
+            <div className="lc-overall-row">
+              <span>Course progress</span>
+              <span><b>{totals.done}/{totals.lessons}</b> lessons · <b>★ {totals.stars}/{totals.starsMax}</b></span>
             </div>
-            <PqThemeToggle theme={theme} setTheme={setTheme} />
+            <div className="lc-bar"><div style={{ width: `${totals.lessons ? (totals.done / totals.lessons) * 100 : 0}%` }} /></div>
           </div>
-          <div style={{ marginTop:20, maxWidth:520 }}>
-            <div style={{ display:"flex", justifyContent:"space-between", marginBottom:5 }}>
-              <span style={{ fontSize:"0.64rem", fontWeight:700, letterSpacing:"1.5px", textTransform:"uppercase", color:"var(--g4)" }}>Overall Progress</span>
-              <span style={{ fontSize:"0.7rem", fontWeight:700, color:"var(--fb)" }}>{doneCount}/{totalLessons}</span>
-            </div>
-            <div style={{ height:5, background:"var(--g7)", borderRadius:50, overflow:"hidden" }}>
-              <div style={{ height:"100%", width:`${(doneCount/totalLessons)*100}%`, background:"linear-gradient(90deg,var(--fd),var(--fb))", transition:"width 0.4s" }} />
-            </div>
-          </div>
-        </div>
+        </header>
 
-        <div className="lc-browse-shell">
-          {/* far-left ad sidebar — replaced with a progress panel for subscribers */}
-          <div style={{ position:"sticky", top:16, display:"flex", flexDirection:"column", gap:12 }}>
-            {isSubscribed ? (
-              <PremiumSidePanel doneCount={doneCount} totalLessons={totalLessons} bestWpm={bestStats.bestWpm} bestAccuracy={bestStats.bestAccuracy} />
-            ) : (
-              <>
-                <AdSlot label="Ad Space" style={{ height:250 }} />
-                <AdSlot label="Ad Space" style={{ height:400 }} />
-              </>
-            )}
-          </div>
-
+        <div className="lc-shell">
+          <aside className="lc-side">{side}</aside>
           <div>
-            <div className="lc-tier-row">
-              {TIERS.map(t => {
-                const c = tierDoneCount(t.id);
-                const isActiveTier = t.id === activeTier;
+            <div className="lc-tiers">
+              {TIERS.map((t) => {
+                const list = lessonsByTier[t.id] || [];
+                const done = list.filter((l) => sums[l.id]?.done).length;
+                const open = tierUnlocked(t.id);
                 return (
-                  <button
-                    key={t.id}
-                    className={`lc-tier-btn${isActiveTier ? " lc-tier-btn--active" : ""}`}
+                  <button key={t.id} className={`lc-tier${t.id === activeTier ? " on" : ""}${open ? "" : " locked"}`}
                     onClick={() => {
-                      setActiveTier(t.id);
-                      const firstMod = ENGLISH_MODULES.find(m => m.tier === t.id);
-                      setActiveModuleId(firstMod?.id);
-                    }}
-                  >
-                    <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center" }}>
-                      <span>{t.label}</span>
-                      <span style={{ fontSize:"0.66rem", color:"var(--g4)", fontWeight:600 }}>{c.done}/{c.total}</span>
-                    </div>
-                    <div style={{ fontSize:"0.66rem", color:"var(--g4)", fontWeight:500, marginTop:2 }}>{t.blurb}</div>
+                      if (!open) return flash("Complete every Beginner lesson to unlock Intermediate and Advanced.");
+                      setActiveTier(t.id); setActiveModuleId(pickModule(t.id));
+                    }}>
+                    <div className="lc-tier-row"><span>{open ? "" : "🔒 "}{t.label}</span><small>{done}/{list.length}</small></div>
+                    <div className="lc-tier-blurb">{open ? t.blurb : "Finish Beginner first"}</div>
                   </button>
                 );
               })}
             </div>
 
-            {modulesInTier.map(mod => {
+            {notice && (
+              <div className="lc-notice" role="status">
+                <span>🔒 {notice}</span>
+                <button onClick={() => navigate("/subscription")}>Unlock all with Premium</button>
+              </div>
+            )}
+
+            {modules.map((mod) => {
               const isOpen = mod.id === activeModuleId;
-              const modDone = mod.lessons.filter(l => completedIds.includes(l.id)).length;
+              const modDone = mod.lessons.filter((l) => sums[l.id]?.done).length;
               return (
-                <div className="lc-module-card" key={mod.id}>
-                  <div className="lc-module-head" onClick={() => setActiveModuleId(isOpen ? null : mod.id)}>
-                    <div style={{ width:36, height:36, borderRadius:10, background:mod.color+"18", border:`1px solid ${mod.color}33`, display:"flex", alignItems:"center", justifyContent:"center", fontSize:"1.05rem", flexShrink:0 }}>{mod.icon}</div>
-                    <div style={{ flex:1, minWidth:0 }}>
-                      <div style={{ fontFamily:"'Bebas Neue',sans-serif", fontSize:"1rem", letterSpacing:1.5, color:"var(--w)" }}>{mod.title}</div>
-                      <div style={{ fontSize:"0.66rem", color:"var(--g4)" }}>{modDone}/{mod.lessons.length} lessons</div>
-                    </div>
-                    <span style={{ color:"var(--g4)", fontSize:"0.8rem" }}>{isOpen ? "▲" : "▼"}</span>
-                  </div>
+                <section className="tp-card lc-mod" key={mod.id}>
+                  <button className="lc-mod-head" aria-expanded={isOpen} onClick={() => setActiveModuleId(isOpen ? null : mod.id)}>
+                    <span className="lc-mod-ic" style={{ background: mod.color + "18", border: `1px solid ${mod.color}33` }}>{mod.icon}</span>
+                    <span className="lc-mod-txt">
+                      <span className="lc-mod-t">{mod.title}</span>
+                      <span className="lc-mod-s">{modDone}/{mod.lessons.length} lessons complete</span>
+                    </span>
+                    <span className="lc-chev">{isOpen ? "▲" : "▼"}</span>
+                  </button>
                   {isOpen && (
-                    <div className="lc-lessons-grid">
-                      {mod.lessons.map(l => (
-                        <LessonCard
-                          key={l.id}
-                          lesson={l}
-                          moduleColor={mod.color}
-                          unlocked={isUnlocked(l.id)}
-                          active={false}
-                          stats={progress[l.id]}
-                          onClick={() => setActiveLessonId(l.id)}
-                        />
+                    <div className="lc-lessons">
+                      {mod.lessons.map((l) => (
+                        <LessonCard key={l.id} lesson={l} sum={sums[l.id]} color={mod.color}
+                          unlocked={isLessonUnlocked(l, mod.tier)}
+                          onClick={(lesson, unlocked) => openLesson(lesson, unlocked, mod.tier)} />
                       ))}
                     </div>
                   )}
-                </div>
+                </section>
               );
             })}
           </div>
         </div>
+        {!isSubscribed && <div className="lc-adbar"><AdSlot h={60} /></div>}
       </div>
-    </>
+    </div>
   );
 }
+
+/* ═══ styles ═══ */
+const CSS = `
+.lc-wrap{max-width:1180px;margin:0 auto;padding:18px 20px calc(64px + env(safe-area-inset-bottom))}
+.lc-top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:18px}
+.lc-hero{margin-bottom:24px;animation:tpRise .4s ease both}
+.lc-title{font-family:'Bebas Neue',sans-serif;font-weight:400;font-size:clamp(2.1rem,6vw,3.4rem);letter-spacing:3px;color:var(--w);line-height:1;margin-bottom:8px}
+.lc-sub{font-size:.88rem;color:var(--g4);max-width:560px;line-height:1.65}
+.lc-overall{margin-top:18px;max-width:560px}
+.lc-overall-row{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:7px;font-size:.74rem;font-weight:600;color:var(--g4)}
+.lc-overall-row b{color:var(--acb)}
+.lc-bar{flex:1;height:6px;background:var(--g7);border-radius:50px;overflow:hidden}
+.lc-bar>div{height:100%;background:linear-gradient(90deg,var(--acd),var(--acb));border-radius:50px;transition:width .3s}
+
+.lc-shell{display:grid;grid-template-columns:210px minmax(0,1fr);gap:22px;align-items:start}
+.lc-wrap.lc-shell{padding-top:20px}
+.lc-side{position:sticky;top:calc(var(--stick,0px) + 66px);display:flex;flex-direction:column;gap:12px}
+.lc-adbar{display:none}
+.lc-ad{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;background:var(--g8);border:1px dashed var(--g6);border-radius:12px;color:var(--g4);font-size:.7rem;font-weight:600;letter-spacing:1px;text-transform:uppercase}
+.lc-ad button{background:none;border:1px solid color-mix(in srgb,var(--acb) 40%,transparent);border-radius:50px;padding:5px 12px;color:var(--acb);font-size:.62rem;font-weight:700;text-transform:none;letter-spacing:0}
+.lc-prem{background:linear-gradient(160deg,var(--g8),var(--g75));border:1px solid color-mix(in srgb,var(--acb) 35%,transparent);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.lc-prem-h{font-size:.8rem;font-weight:800;color:var(--acb)}
+.lc-prem p{font-size:.72rem;color:var(--g4);line-height:1.55}
+.lc-prem-row{display:flex;justify-content:space-between;font-size:.68rem;color:var(--g4);text-transform:uppercase;letter-spacing:.5px}
+.lc-prem-row b{color:var(--w)}
+
+.lc-tiers{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:16px}
+.lc-tier{text-align:left;padding:13px 14px;border-radius:14px;border:1.5px solid var(--g6);background:var(--g8);color:var(--g3);font-weight:700;font-size:.86rem;transition:border-color .15s,background .15s}
+.lc-tier.on{border-color:var(--acb);color:var(--acb);background:color-mix(in srgb,var(--acb) 8%,transparent)}
+.lc-tier.locked{opacity:.6}
+.lc-tier-row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.lc-tier-row small{font-size:.68rem;color:var(--g4);font-weight:600}
+.lc-tier-blurb{font-size:.68rem;color:var(--g4);font-weight:500;margin-top:3px}
+
+.lc-notice{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px;padding:12px 14px;border-radius:12px;font-size:.8rem;line-height:1.5;color:var(--g2);
+  background:color-mix(in srgb,var(--acb) 9%,transparent);border:1px solid color-mix(in srgb,var(--acb) 28%,transparent);animation:tpRise .25s ease both}
+.lc-notice button{background:none;border:0;color:var(--acb);font-size:.76rem;font-weight:700;padding:4px 0}
+
+.lc-mod{margin-bottom:14px;overflow:hidden}
+.lc-mod-head{width:100%;display:flex;align-items:center;gap:12px;padding:14px 16px;background:none;border:0;text-align:left;color:inherit}
+.lc-mod-ic{width:38px;height:38px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:1.1rem;flex-shrink:0}
+.lc-mod-txt{flex:1;min-width:0;display:flex;flex-direction:column}
+.lc-mod-t{font-family:'Bebas Neue',sans-serif;font-size:1.05rem;letter-spacing:1.5px;color:var(--w)}
+.lc-mod-s{font-size:.7rem;color:var(--g4)}
+.lc-chev{color:var(--g4);font-size:.75rem}
+.lc-lessons{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;padding:0 14px 14px}
+.lc-lesson{text-align:left;display:flex;flex-direction:column;gap:9px;padding:14px;border-radius:14px;background:var(--g75);border:1.5px solid var(--g6);color:inherit;transition:border-color .15s,transform .15s}
+.lc-lesson.done{border-color:color-mix(in srgb,var(--ok) 45%,transparent)}
+.lc-lesson.locked{opacity:.55;cursor:not-allowed}
+.lc-lesson-top{display:flex;align-items:center;gap:9px}
+.lc-lesson-t{font-size:.86rem;font-weight:700;color:var(--w);overflow-wrap:anywhere}
+.lc-lesson-mid{display:flex;align-items:center;justify-content:space-between;font-size:.7rem;color:var(--g4);font-weight:600}
+.lc-lesson-bot{display:flex;justify-content:space-between;gap:8px;font-size:.68rem;color:var(--g4)}
+
+/* play */
+.lc-play-top{position:sticky;top:var(--stick,0px);z-index:40;display:flex;align-items:center;gap:12px;padding:10px 20px;background:color-mix(in srgb,var(--g9) 92%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--g6)}
+.lc-crumb{font-size:.76rem;color:var(--g4);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lc-crumb b{color:var(--w)}
+.lc-player{min-width:0;max-width:900px;width:100%;margin:0 auto}
+.lc-lhead{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:18px 20px;margin-bottom:14px}
+.lc-ltitle{font-family:'Bebas Neue',sans-serif;font-weight:400;font-size:1.6rem;letter-spacing:2px;color:var(--w)}
+.lc-linst{font-size:.82rem;color:var(--g3);line-height:1.6;margin-top:4px;max-width:520px}
+.lc-lscore{display:flex;flex-direction:column;align-items:flex-end;gap:4px;font-size:.72rem;color:var(--g4);font-weight:600}
+.lc-levels{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;margin-bottom:12px}
+.lc-lv{display:flex;flex-direction:column;align-items:center;gap:3px;padding:9px 4px;border-radius:12px;border:1.5px solid var(--g6);background:var(--g8);color:var(--g3);transition:border-color .15s,background .15s}
+.lc-lv.on{border-color:var(--acb);background:color-mix(in srgb,var(--acb) 10%,transparent)}
+.lc-lv.done .lc-lv-n{color:var(--ok)}
+.lc-lv:disabled{opacity:.45;cursor:not-allowed}
+.lc-lv-n{font-family:'Bebas Neue',sans-serif;font-size:1.3rem;line-height:1;color:var(--w)}
+.lc-lv-name{font-size:.58rem;font-weight:600;color:var(--g4);text-align:center;line-height:1.2}
+.lc-goals{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin-bottom:14px;padding:10px 14px;border-radius:12px;background:var(--g8);border:1px solid var(--g6);font-size:.72rem;color:var(--g4)}
+.lc-goals-t{font-weight:700;color:var(--g2);margin-right:auto}
+.lc-goal{display:inline-flex;align-items:center;gap:5px;font-weight:600}
+
+.lc-guide{background:var(--g8);border:1.5px solid var(--g6);border-radius:16px;padding:16px 18px;margin-bottom:14px}
+.lc-hands{display:flex;align-items:flex-end;justify-content:center;gap:10px;margin-bottom:8px}
+.lc-use{text-align:center;margin-bottom:14px;min-height:22px;font-size:.86rem;font-weight:700}
+.lc-kb{display:flex;flex-direction:column;gap:clamp(3px,1vw,5px);align-items:center;width:100%}
+.lc-kb-row{display:flex;gap:clamp(2px,.7vw,5px)}
+.lc-key{width:clamp(19px,6.2vw,30px);height:clamp(19px,6.2vw,30px);border-radius:clamp(4px,1.2vw,7px);display:flex;align-items:center;justify-content:center;flex-shrink:0;font-size:clamp(.5rem,1.8vw,.7rem);font-weight:700;text-transform:uppercase;transition:all .15s}
+.lc-space{width:min(190px,80%);height:clamp(16px,4.5vw,22px);margin-top:3px;border-radius:6px}
+.lc-run-bar{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.lc-live{font-size:.7rem;font-weight:700;color:var(--ok);white-space:nowrap}
+.lc-mini{background:none;border:1px solid var(--g6);border-radius:8px;padding:4px 10px;color:var(--g3);font-size:.68rem;font-weight:600;white-space:nowrap}
+.lc-text-box{position:relative;background:var(--g8);border:1.5px solid var(--g6);border-radius:14px;padding:22px 24px;min-height:7em;cursor:text;transition:border-color .2s,box-shadow .2s}
+.lc-text-box.focus{border-color:var(--acb);box-shadow:0 0 0 3px color-mix(in srgb,var(--acb) 12%,transparent)}
+.lc-text{font-family:'Courier Prime',monospace;font-size:clamp(1.1rem,4.6vw,1.5rem);line-height:2.05;overflow-wrap:anywhere;user-select:none}
+
+.lc-res{padding:24px 20px;text-align:center;animation:tpRise .35s ease both}
+.lc-res-top{display:flex;flex-direction:column;align-items:center;gap:8px;margin-bottom:16px}
+.lc-res-t{font-size:1.7rem}
+.lc-res-stats{display:grid;grid-template-columns:repeat(3,1fr);border:1px solid var(--g6);border-radius:12px;overflow:hidden;margin-bottom:14px}
+.lc-res-stats>div{padding:14px 6px;background:var(--g75)}
+.lc-res-stats>div+div{border-left:1px solid var(--g6)}
+.lc-res-stats b{display:block;font-family:'Bebas Neue',sans-serif;font-weight:400;font-size:1.9rem;line-height:1;color:var(--w)}
+.lc-res-stats span{font-size:.6rem;color:var(--g4);text-transform:uppercase;letter-spacing:1px}
+.lc-res-note{font-size:.8rem;color:var(--g4);line-height:1.6;margin-bottom:12px}
+.lc-res-final{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;margin-bottom:14px;padding:10px;border-radius:12px;background:color-mix(in srgb,var(--star) 12%,transparent);font-size:.82rem;font-weight:700;color:var(--w)}
+.lc-res-actions{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+
+@media (hover:hover){
+  .lc-tier:not(.locked):hover{border-color:var(--acb)}
+  .lc-lesson:not(.locked):hover{border-color:var(--acb);transform:translateY(-2px)}
+  .lc-lv:not(:disabled):hover{border-color:var(--acb)}
+}
+
+@media (max-width:900px){
+  .lc-shell{grid-template-columns:minmax(0,1fr)}
+  .lc-side{display:none}
+  .lc-adbar{display:block;margin-top:20px;padding:0 14px}
+}
+@media (max-width:640px){
+  .lc-wrap{padding:14px 14px calc(56px + env(safe-area-inset-bottom))}
+  .lc-play-top{padding:8px 14px}
+  .lc-crumb{display:none}
+  .lc-tiers{gap:6px}
+  .lc-tier{padding:10px}
+  .lc-tier-blurb{display:none}
+  .lc-lessons{grid-template-columns:1fr;padding:0 12px 12px}
+  .lc-lhead{padding:14px;flex-direction:column;align-items:flex-start}
+  .lc-lscore{align-items:flex-start}
+  .lc-levels{gap:5px}
+  .lc-lv{padding:8px 2px}
+  .lc-lv-name{display:none}
+  .lc-goals{padding:10px 12px}
+  .lc-goals-t{flex-basis:100%}
+  .lc-hands{zoom:.7;margin-bottom:0}
+  .lc-guide{padding:12px 10px}
+  .lc-text-box{padding:16px 14px}
+  .lc-res-actions .tp-btn{flex:1 1 100%}
+}
+`;
