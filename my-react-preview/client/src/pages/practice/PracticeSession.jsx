@@ -162,6 +162,7 @@ export default function PracticeSession() {
     (optionIndex) => {
       if (!current || statusByQ[current.id] != null) return;
       const isCorrect = optionIndex === current.correct_index;
+      if (navigator.vibrate) navigator.vibrate(isCorrect ? 12 : [18, 40, 18]); // tiny haptic on phones
 
       setSelectedByQ((p) => ({ ...p, [current.id]: optionIndex }));
       setStatusByQ((p) => ({ ...p, [current.id]: isCorrect ? "correct" : "incorrect" }));
@@ -329,6 +330,7 @@ export default function PracticeSession() {
                   {current.options.map((opt, i) => {
                     let cls = "pq-option";
                     if (revealed) {
+                      cls += " locked";
                       if (i === current.correct_index) cls += " correct";
                       else if (i === selected) cls += " incorrect";
                     }
