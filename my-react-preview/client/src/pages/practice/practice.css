@@ -223,22 +223,47 @@
 /* Options: 2 columns when the card is wide, 1 when narrow */
 .pq-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:clamp(6px,1.2vh,10px)}
 .pq-option{
-  display:flex;align-items:center;gap:12px;width:100%;text-align:left;
-  font-family:inherit;background:transparent;
-  padding:clamp(8px,1.5vh,15px) 14px;border-radius:12px;
+  position:relative;display:flex;align-items:center;gap:12px;width:100%;text-align:left;
+  font-family:inherit;background:var(--bg3);
+  padding:clamp(8px,1.5vh,15px) 14px;border-radius:14px;
   border:1.5px solid var(--b);cursor:pointer;color:var(--t);
   font-size:clamp(13.5px,calc(10px + .7vh + .2vw),15.5px);line-height:1.4;overflow-wrap:anywhere;
-  transition:border-color .15s ease,background .15s ease,transform .1s ease;
+  /* raised "key" look: solid lip underneath + soft drop shadow */
+  box-shadow:0 3px 0 var(--b),0 6px 12px rgba(0,0,0,.12);
+  transform:translateY(0);
+  touch-action:manipulation;-webkit-user-select:none;user-select:none;
+  transition:transform .09s ease,box-shadow .09s ease,border-color .15s ease,background .15s ease,opacity .2s ease;
 }
-.pq-option:hover{border-color:var(--f);transform:translateX(2px)}
-.pq-option.selected{border-color:var(--f);background:var(--card)}
-.pq-option.correct{border-color:#22c55e;background:rgba(34,197,94,.1)}
-.pq-option.incorrect{border-color:#ef4444;background:rgba(239,68,68,.1)}
+/* hover only on real pointer devices — stops the "already highlighted" ghost on touch / after Next */
+@media (hover:hover) and (pointer:fine){
+  .pq-option:not(.locked):hover{border-color:var(--f);transform:translateY(-1px);box-shadow:0 4px 0 var(--b),0 9px 16px rgba(0,0,0,.16)}
+}
+/* pressed: the key physically sinks */
+.pq-option:not(.locked):active{
+  transform:translateY(3px) scale(.99);box-shadow:0 0 0 var(--b),inset 0 2px 8px rgba(0,0,0,.25);
+  border-color:var(--f);background:var(--card);transition-duration:.03s;
+}
+.pq-option:focus{outline:none}
+.pq-option:focus-visible{outline:2px solid var(--f);outline-offset:2px}
+
+/* after answering: options are locked (no hover / press), others dim */
+.pq-option.locked{cursor:default;box-shadow:0 1px 0 var(--b)}
+.pq-option.locked:not(.correct):not(.incorrect){opacity:.55}
+.pq-option.correct{border-color:#22c55e;background:rgba(34,197,94,.14);box-shadow:0 1px 0 #16a34a,0 0 0 3px rgba(34,197,94,.18);animation:pq-opt-pop .35s cubic-bezier(.34,1.56,.64,1)}
+.pq-option.incorrect{border-color:#ef4444;background:rgba(239,68,68,.14);box-shadow:0 1px 0 #dc2626,0 0 0 3px rgba(239,68,68,.18);animation:pq-opt-shake .38s ease}
+.pq-option.correct::after,.pq-option.incorrect::after{
+  margin-left:auto;flex:none;font-weight:900;font-size:1.1em;padding-left:8px;
+}
+.pq-option.correct::after{content:"✓";color:#22c55e}
+.pq-option.incorrect::after{content:"✗";color:#ef4444}
+@keyframes pq-opt-pop{0%{transform:scale(.97)}60%{transform:scale(1.025)}100%{transform:scale(1)}}
+@keyframes pq-opt-shake{0%,100%{transform:translateX(0)}20%{transform:translateX(-6px)}40%{transform:translateX(5px)}60%{transform:translateX(-3px)}80%{transform:translateX(2px)}}
 .pq-option-letter{
   width:28px;height:28px;border-radius:50%;background:var(--bg4);
   display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;
   flex-shrink:0;color:var(--t);transition:background .15s ease,color .15s ease;
 }
+.pq-option:not(.locked):active .pq-option-letter{background:var(--f);color:#fff}
 .pq-option.correct .pq-option-letter{background:#22c55e;color:#06150c}
 .pq-option.incorrect .pq-option-letter{background:#ef4444;color:#1a0606}
 
@@ -378,4 +403,5 @@ button:focus-visible,[role="button"]:focus-visible{outline:2px solid var(--f);ou
 @media(prefers-reduced-motion:reduce){
   .pq-ticket,.pq-topic-row,.pq-question-card,.pq-stamp,.pq-streak,.pq-summary-card{animation:none!important}
   .pq-ticket,.pq-topic-row,.pq-option,.pq-omr-bubble,.pq-bookmark-btn{transition:none!important}
+  .pq-option{animation:none!important}
 }
