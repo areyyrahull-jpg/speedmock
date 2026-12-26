@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { apiFetch } from "../../services/apiFetch";
 import { Toast, useToast } from "./AdminPanel";
+import { TierSelect, isTieredExam, normalizeTier, tierLabel } from "./adminTier";
 
 const SAMPLE_JSON = `[
   {
@@ -39,6 +40,7 @@ function validateRows(rows) {
     if (q.correctAnswer === undefined || q.correctAnswer === null) errors.push("missing correctAnswer");
     else if (q.correctAnswer < 0 || q.correctAnswer >= opts.length) errors.push("correctAnswer out of range");
     if (!q.text && !q.imageUrl) errors.push("needs text or imageUrl");
+    if (q.tier != null && q.tier !== "" && !normalizeTier(q.tier)) errors.push("tier must be TIER_1 or TIER_2");
     return { ...q, _row: i + 1, _errors: errors, _opts: opts };
   });
 }
@@ -55,6 +57,7 @@ export default function AdminBulkUpload() {
   const [subjectId, setSubjectId] = useState("");
   const [topicId, setTopicId]     = useState("");
   const [isPyq, setIsPyq]         = useState(true);
+  const [tier, setTier]           = useState("");
   const [linkTestId, setLinkTestId] = useState("");
   const [linkTestType, setLinkTestType] = useState("");
 
@@ -94,6 +97,10 @@ export default function AdminBulkUpload() {
     } catch(err) { setParseError(`Parse error: ${err.message}`); }
   };
 
+  const tiered = isTieredExam(exams, examId);
+  // Row-level tier wins; otherwise the dropdown applies. Non-tiered exams never get a tier.
+  const effectiveTier = (q) => tiered ? (normalizeTier(q.tier) || normalizeTier(tier)) : "";
+
   const validCount = parsed?.filter(r=>r._errors.length===0).length ?? 0;
   const errorCount = (parsed?.length ?? 0) - validCount;
 
@@ -107,12 +114,14 @@ export default function AdminBulkUpload() {
       const questions = parsed.map(({_row,_errors,_opts,...q})=>({
         ...q,
         options: _opts.map(o=>({text:o})),
+        tier: effectiveTier(q) || undefined,
       }));
       const { ok, data } = await apiFetch("/api/admin/questions/bulk",{
         method:"POST",
         body:JSON.stringify({
           examId, subjectId, topicId:topicId||undefined,
           isPyq, testId:linkTestId||undefined, testType:linkTestType||undefined,
+          tier: tiered ? (normalizeTier(tier)||undefined) : undefined,
           questions,
         }),
       });
@@ -147,12 +156,20 @@ export default function AdminBulkUpload() {
         </label>
       </div>
 
+      {tiered && (
+        <TierSelect value={tier} onChange={setTier}
+          label="Tier (SSC CGL / CHSL) — applies to every row"
+          hint="A row that has its own “tier” in the JSON keeps it. Choose Tier 1 or Tier 2 to upload a whole paper tier-wise."
+          style={{marginBottom:12,maxWidth:300}}/>
+      )}
+
       <div className="adm-field" style={{marginBottom:12}}>
         <label className="adm-label">Link to Test (optional)</label>
         <select className="adm-select" style={{width:"100%",maxWidth:420}} value={linkTestId}
           onChange={e=>{
             const t = tests.find(x=>String(x.id)===e.target.value);
             setLinkTestId(e.target.value); setLinkTestType(t?._type||"");
+            if (t && normalizeTier(t.tier)) setTier(normalizeTier(t.tier)); // inherit the test's tier
           }}>
           <option value="">Don't link to any test</option>
           {tests.map(t=><option key={`${t._type}-${t.id}`} value={t.id}>{t.test_name} ({t._type})</option>)}
@@ -194,7 +211,7 @@ export default function AdminBulkUpload() {
           <div className="adm-table-wrap">
             <table className="adm-table">
               <thead>
-                <tr><th>Row</th><th>Question</th><th>Options</th><th>Correct</th><th>Difficulty</th><th>Status</th></tr>
+                <tr><th>Row</th><th>Question</th><th>Options</th><th>Correct</th><th>Difficulty</th><th>Tier</th><th>Status</th></tr>
               </thead>
               <tbody>
                 {parsed.map(q=>(
@@ -204,6 +221,7 @@ export default function AdminBulkUpload() {
                     <td className="adm-mono">{q._opts?.length ?? (q.options?.length ?? 0)}</td>
                     <td>{Number.isInteger(q.correctAnswer) ? ["A","B","C","D"][q.correctAnswer]??q.correctAnswer : "—"}</td>
                     <td>{q.difficulty||"MEDIUM"}</td>
+                    <td>{tierLabel(effectiveTier(q)) || <span style={{color:"var(--m)"}}>—</span>}</td>
                     <td>{q._errors.length===0
                       ? <span className="adm-badge green">✓ Valid</span>
                       : <span style={{fontSize:10.5,color:"var(--red)"}}>{q._errors.join(", ")}</span>}</td>
