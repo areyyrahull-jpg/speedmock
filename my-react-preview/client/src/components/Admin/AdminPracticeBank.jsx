@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { apiFetch } from "../../services/apiFetch";
 import { AdminModal, ConfirmDialog, Toast, useToast } from "./AdminPanel";
+import { TierSelect, TierBadge, isTieredExam, normalizeTier, tierLabel } from "./adminTier";
 
 const PAGE_SIZE = 50;
 const DIFFICULTIES = ["EASY","MEDIUM","HARD"];
@@ -40,6 +41,7 @@ function validateRows(rows) {
     if (q.correctAnswer === undefined) errors.push("missing correctAnswer");
     else if (q.correctAnswer < 0 || q.correctAnswer >= opts.length) errors.push("correctAnswer out of range");
     if (!q.text && !q.imageUrl)   errors.push("needs text or imageUrl");
+    if (q.tier != null && q.tier !== "" && !normalizeTier(q.tier)) errors.push("tier must be TIER_1 or TIER_2");
     return { ...q, _row: i + 1, _errors: errors, _opts: opts };
   });
 }
@@ -76,6 +78,8 @@ export default function AdminPracticeBank() {
   }, [examId, subjectId]);
   useEffect(() => { fetchAvailableTopics(); }, [fetchAvailableTopics]);
 
+  const tiered = isTieredExam(exams, examId);
+
   return (
     <>
       <div className="adm-toolbar">
@@ -105,9 +109,9 @@ export default function AdminPracticeBank() {
         </div>
       ) : mode === "manage" ? (
         <ManageView examId={examId} subjectId={subjectId} topicId={topicId}
-          topics={topics} show={show} onChanged={fetchAvailableTopics}/>
+          topics={topics} tiered={tiered} show={show} onChanged={fetchAvailableTopics}/>
       ) : (
-        <BulkView examId={examId} subjectId={subjectId} topics={topics} show={show} onChanged={fetchAvailableTopics}/>
+        <BulkView examId={examId} subjectId={subjectId} topics={topics} tiered={tiered} show={show} onChanged={fetchAvailableTopics}/>
       )}
 
       <Toast toast={toast}/>
@@ -116,7 +120,7 @@ export default function AdminPracticeBank() {
 }
 
 /* ── MANAGE VIEW ─────────────────────────────────────────────────── */
-function ManageView({ examId, subjectId, topicId, topics, show, onChanged }) {
+function ManageView({ examId, subjectId, topicId, topics, tiered, show, onChanged }) {
   const [questions, setQuestions] = useState([]);
   const [total, setTotal]         = useState(0);
   const [page, setPage]           = useState(1);
@@ -211,7 +215,7 @@ function ManageView({ examId, subjectId, topicId, topics, show, onChanged }) {
       optionImages:[q.option_a_image||"",q.option_b_image||"",q.option_c_image||"",q.option_d_image||""],
       correctAnswer: optionIndexFromRow(q),
       explanation: q.explanation||"", explanationHi: q.explanation_hi||"",
-      difficulty: q.difficulty||"MEDIUM", topicId: q.topic_id||"", tier: q.tier||"",
+      difficulty: q.difficulty||"MEDIUM", topicId: q.topic_id||"", tier: normalizeTier(q.tier),
     });
     setFormError(null); setModalOpen(true);
   };
@@ -235,7 +239,9 @@ function ManageView({ examId, subjectId, topicId, topics, show, onChanged }) {
         correctAnswer: Number(form.correctAnswer),
         explanation: form.explanation||undefined,
         explanationHi: form.explanationHi||undefined,
-        difficulty: form.difficulty, tier: form.tier||undefined, isPyq: false,
+        difficulty: form.difficulty, isPyq: false,
+        // null clears a tier when editing; non-tiered exams never send one
+        tier: tiered ? (normalizeTier(form.tier) || (editing ? null : undefined)) : undefined,
       };
       const { ok, data } = editing
         ? await apiFetch(`/api/admin/practice-questions/${editing.id}`,{method:"PUT",body:JSON.stringify(payload)})
@@ -281,7 +287,7 @@ function ManageView({ examId, subjectId, topicId, topics, show, onChanged }) {
         ) : (
           <>
             <table className="adm-table">
-              <thead><tr><th>Question</th><th>Hindi</th><th>Difficulty</th><th>Correct</th><th></th></tr></thead>
+              <thead><tr><th>Question</th><th>Hindi</th><th>Difficulty</th><th>Tier</th><th>Correct</th><th></th></tr></thead>
               <tbody>
                 {questions.map(q=>(
                   <tr key={q.id} className="clickable" onClick={()=>openEdit(q)}>
@@ -293,6 +299,7 @@ function ManageView({ examId, subjectId, topicId, topics, show, onChanged }) {
                       {q.question_text_hi ? (q.question_text_hi.length>40?q.question_text_hi.slice(0,40)+"…":q.question_text_hi) : <em>—</em>}
                     </td>
                     <td><span className={`adm-badge ${q.difficulty==="EASY"?"green":q.difficulty==="HARD"?"amber":"grey"}`}>{q.difficulty}</span></td>
+                    <td><TierBadge tier={q.tier}/></td>
                     <td><span className="adm-badge green">{q.correct_option}</span></td>
                     <td onClick={e=>e.stopPropagation()}>
                       <button className="adm-btn adm-btn-danger adm-btn-sm" onClick={()=>setDeleteTarget(q)}>🗑️</button>
@@ -339,14 +346,12 @@ function ManageView({ examId, subjectId, topicId, topics, show, onChanged }) {
           </div>
         </div>
 
-        <div className="adm-field">
-          <label className="adm-label">Tier (optional — for CGL/CHSL Tier 2 subjects like Statistics/Computer)</label>
-          <select className="adm-select" style={{width:"100%",maxWidth:240}} value={form.tier} onChange={e=>setForm(f=>({...f,tier:e.target.value}))}>
-            <option value="">No specific tier</option>
-            <option value="TIER_1">Tier 1</option>
-            <option value="TIER_2">Tier 2</option>
-          </select>
-        </div>
+        {tiered && (
+          <TierSelect value={form.tier} onChange={v=>setForm(f=>({...f,tier:v}))}
+            label="Tier (SSC CGL / CHSL)"
+            hint="“No specific tier” = shown in both Tier 1 and Tier 2 practice."
+            style={{maxWidth:260}}/>
+        )}
 
         <div className="adm-row-2">
           <div className="adm-field">
@@ -427,7 +432,7 @@ function ManageView({ examId, subjectId, topicId, topics, show, onChanged }) {
 }
 
 /* ── BULK VIEW ───────────────────────────────────────────────────── */
-function BulkView({ examId, subjectId, topics, show, onChanged }) {
+function BulkView({ examId, subjectId, topics, tiered, show, onChanged }) {
   const [topicId, setTopicId]   = useState("");
   const [tier, setTier]         = useState("");
   const [raw, setRaw]           = useState("");
@@ -449,6 +454,8 @@ function BulkView({ examId, subjectId, topics, show, onChanged }) {
 
   const validCount = parsed?.filter(r=>r._errors.length===0).length ?? 0;
   const errorCount = (parsed?.length ?? 0) - validCount;
+  // Row-level tier wins; otherwise the dropdown applies. Non-tiered exams never get a tier.
+  const effectiveTier = (q) => tiered ? (normalizeTier(q.tier) || normalizeTier(tier)) : "";
 
   const handleImport = async () => {
     if (!parsed||errorCount>0) return;
@@ -456,10 +463,11 @@ function BulkView({ examId, subjectId, topics, show, onChanged }) {
     try {
       const questions = parsed.map(({_row,_errors,_opts,...q})=>({
         ...q, options:_opts.map(o=>({text:o})),
+        tier: effectiveTier(q) || undefined,
       }));
       const { ok, data } = await apiFetch("/api/admin/practice-questions/bulk",{
         method:"POST",
-        body:JSON.stringify({ examId, subjectId, topicId:topicId||undefined, tier:tier||undefined, questions }),
+        body:JSON.stringify({ examId, subjectId, topicId:topicId||undefined, tier: tiered ? (normalizeTier(tier)||undefined) : undefined, questions }),
       });
       if (!ok||!data.success) throw new Error(data.message||"Import failed");
       show(`${data.imported} questions imported`,"success");
@@ -478,14 +486,12 @@ function BulkView({ examId, subjectId, topics, show, onChanged }) {
         </select>
       </div>
 
-      <div className="adm-field" style={{marginBottom:12,maxWidth:240}}>
-        <label className="adm-label">Tier (optional — applies to all imported rows)</label>
-        <select className="adm-select" style={{width:"100%"}} value={tier} onChange={e=>setTier(e.target.value)}>
-          <option value="">No specific tier</option>
-          <option value="TIER_1">Tier 1</option>
-          <option value="TIER_2">Tier 2</option>
-        </select>
-      </div>
+      {tiered && (
+        <TierSelect value={tier} onChange={setTier}
+          label="Tier (SSC CGL / CHSL) — applies to every row"
+          hint="A row with its own “tier” in the JSON keeps it."
+          style={{marginBottom:12,maxWidth:300}}/>
+      )}
 
       <button className="adm-btn adm-btn-ghost adm-btn-sm" style={{marginBottom:10}}
         onClick={()=>{setRaw(SAMPLE_JSON);setParsed(null);}}>📋 Load Sample</button>
@@ -511,7 +517,7 @@ function BulkView({ examId, subjectId, topics, show, onChanged }) {
           </div>
           <div className="adm-table-wrap">
             <table className="adm-table">
-              <thead><tr><th>Row</th><th>Question</th><th>Options</th><th>Correct</th><th>Difficulty</th><th>Status</th></tr></thead>
+              <thead><tr><th>Row</th><th>Question</th><th>Options</th><th>Correct</th><th>Difficulty</th><th>Tier</th><th>Status</th></tr></thead>
               <tbody>
                 {parsed.map(q=>(
                   <tr key={q._row} style={q._errors.length>0?{background:"rgba(239,68,68,.05)"}:undefined}>
@@ -520,6 +526,7 @@ function BulkView({ examId, subjectId, topics, show, onChanged }) {
                     <td className="adm-mono">{q._opts?.length??0}</td>
                     <td>{Number.isInteger(q.correctAnswer)?["A","B","C","D"][q.correctAnswer]??"—":"—"}</td>
                     <td>{q.difficulty||"MEDIUM"}</td>
+                    <td>{tierLabel(effectiveTier(q)) || "—"}</td>
                     <td>{q._errors.length===0
                       ?<span className="adm-badge green">✓ Valid</span>
                       :<span style={{fontSize:10.5,color:"var(--red)"}}>{q._errors.join(", ")}</span>}</td>
