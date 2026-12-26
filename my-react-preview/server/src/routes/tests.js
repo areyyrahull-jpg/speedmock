@@ -36,6 +36,91 @@ const route = (fn) => (req, res, next) =>
     if (!res.headersSent) res.status(500).json({ error: "Something went wrong. Please try again." });
   });
 
+/* ---------------------------------------------------------------------
+   Small cache: in-process memory (fastest) in front of Redis (shared by every
+   server instance). Used for data that is identical for every student and
+   rarely changes — so 1,000 people opening or submitting the same paper cost
+   one database read instead of 1,000.
+--------------------------------------------------------------------- */
+const memCache = new Map();           // key -> { value, expires }
+const MEM_MAX = 300;
+const withTimeout = (promise, ms) =>
+  Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
+
+async function cached(key, ttlSeconds, loader, { mem = true } = {}) {
+  const now = Date.now();
+  if (mem) {
+    const hit = memCache.get(key);
+    if (hit && hit.expires > now) return hit.value;
+  }
+
+  let value = null;
+  try {
+    // never let a slow/unavailable Redis hold up a student
+    const raw = await withTimeout(redisClient.get(key), 400);
+    if (raw) value = JSON.parse(raw);
+  } catch { /* fall through to the database */ }
+
+  if (value == null) {
+    value = await loader();
+    redisClient.set(key, JSON.stringify(value), "EX", ttlSeconds).catch(() => {}); // don't wait for it
+  }
+
+  if (mem) {
+    if (memCache.size >= MEM_MAX) memCache.delete(memCache.keys().next().value);
+    memCache.set(key, { value, expires: now + Math.min(ttlSeconds, 60) * 1000 });
+  }
+  return value;
+}
+
+// Answer key for scoring: ONLY the 5 columns scoring needs, in ONE joined query
+// (the old code ran 3 queries and pulled every question's full text + explanation).
+const SCORING_TABLES = {
+  FULL:         { link: "full_test_questions",         fk: "full_test_id" },
+  PYQ:          { link: "pyq_test_questions",          fk: "pyq_test_id" },
+  SUBJECT_WISE: { link: "subject_wise_test_questions", fk: "subject_wise_test_id" },
+  TOPIC_WISE:   { link: "topic_wise_test_questions",   fk: "topic_wise_test_id" },
+};
+async function loadScoringQuestions(testType, testId) {
+  const cfg = SCORING_TABLES[testType];
+  if (!cfg) throw new Error(`Unknown test_type: ${testType}`);
+  return cached(`scorekey:${testType}:${testId}`, 600, async () => {
+    const { rows } = await pool.query(
+      `SELECT q.id, q.subject_id, q.correct_option, q.marks, q.negative_marking
+         FROM ${cfg.link} l
+         JOIN questions q ON q.id = l.question_id
+        WHERE l.${cfg.fk} = $1::uuid
+        ORDER BY l.question_order`,
+      [testId]
+    );
+    return rows;
+  });
+}
+
+// Review screen: question text + explanations are the same for everyone → cache (Redis only, they're large).
+const loadSectionsCached = (testType, testId, lang) =>
+  cached(`sections:${testType}:${testId}:${lang}`, 600, () => loadSections(testType, testId, lang), { mem: false });
+
+// Daily-goal bump: the profile row (FK) and the user's target are fetched together.
+async function updateDailyGoal(userId, attempted) {
+  // IST-safe calendar date (UTC would file 12:00am–5:29am IST under the previous day)
+  const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+  const today = new Date(Date.now() + IST_OFFSET_MS).toISOString().split("T")[0];
+  const [, userResult] = await Promise.all([
+    pool.query(`INSERT INTO profiles (id) VALUES ($1) ON CONFLICT (id) DO NOTHING`, [userId]),
+    pool.query(`SELECT daily_goal_target FROM users WHERE id = $1 LIMIT 1`, [userId]),
+  ]);
+  const target = userResult.rows[0] && userResult.rows[0].daily_goal_target != null
+    ? userResult.rows[0].daily_goal_target : 50;
+  await pool.query(
+    `INSERT INTO daily_goal_logs (user_id, log_date, questions_done, target)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (user_id, log_date)
+     DO UPDATE SET questions_done = daily_goal_logs.questions_done + $3`,
+    [userId, today, attempted, target]
+  );
+}
+
 // supabaseAdmin shim — wraps pool.query into a chainable Supabase-like API
 // so all the existing .from().select().eq()... calls work without rewriting
 const supabaseAdmin = {
@@ -452,6 +537,7 @@ function attachResponses(sections, responses, lang = "en") {
       const r = byQuestion[q.id];
       const status = !r || r.selected_option == null ? "skipped" : r.is_correct ? "correct" : "wrong";
       return {
+        id:          q.id,
         number:      idx + 1,
         text:        pick(q, "question_text_hi", "question_text"),
         options:     [
@@ -478,26 +564,58 @@ function attachResponses(sections, responses, lang = "en") {
 }
 
 // For FULL/PYQ attempts only: a lightweight per-subject correct/wrong/
-// skipped/total breakdown (no question text), used to power the
-// section-wise overview on both the history card and the review header.
-async function buildSectionBreakdown(attempt) {
-  if (attempt.test_type !== "FULL" && attempt.test_type !== "PYQ") return null;
+// skipped/total breakdown (no question text) for the history cards.
+//
+// ONE aggregate query for ALL attempts (plus one for section order) replaces the
+// old "load every section + question + response for every attempt" — that was
+// ~4 queries per history row, all fired at once, which could drain the database
+// connection pool as soon as a few students opened their history together.
+// (Submit writes a response row for every question the student was shown, so
+//  the counts here also respect the SSC GD language choice automatically.)
+async function buildSectionBreakdownsBatch(attempts) {
+  const out = {};
+  if (!attempts.length) return out;
 
-  const [rawSections, { data: responses }] = await Promise.all([
-    loadSections(attempt.test_type, attempt.test_id),
-    supabaseAdmin.from("user_question_responses").select("question_id, selected_option, is_correct").eq("test_attempt_id", attempt.id),
+  const orderTables = [["PYQ", "pyq_test_sections", "pyq_test_id"], ["FULL", "full_test_sections", "full_test_id"]];
+  const orderQueries = orderTables.map(([type, table, fk]) => {
+    const ids = [...new Set(attempts.filter((a) => a.test_type === type).map((a) => a.test_id))];
+    return ids.length
+      ? pool.query(`SELECT ${fk} AS test_id, subject_id, section_order FROM ${table} WHERE ${fk} = ANY($1::uuid[])`, [ids])
+      : Promise.resolve({ rows: [] });
+  });
+
+  const [{ rows }, ...orderResults] = await Promise.all([
+    pool.query(
+      `SELECT r.test_attempt_id AS attempt_id, q.subject_id, s.subject_name,
+              COUNT(*) FILTER (WHERE r.is_correct IS TRUE)       AS correct,
+              COUNT(*) FILTER (WHERE r.is_correct IS FALSE)      AS wrong,
+              COUNT(*) FILTER (WHERE r.selected_option IS NULL)  AS skipped,
+              COUNT(*)                                           AS total
+         FROM user_question_responses r
+         JOIN questions q ON q.id = r.question_id
+         LEFT JOIN subjects s ON s.id = q.subject_id
+        WHERE r.test_attempt_id = ANY($1::uuid[])
+        GROUP BY r.test_attempt_id, q.subject_id, s.subject_name`,
+      [attempts.map((a) => a.id)]
+    ),
+    ...orderQueries,
   ]);
 
-  // SSC GD: only the language section the student actually took
-  const sections = applyGDLanguageFromResponses(rawSections, responses || []);
+  const sectionOrder = {}; // `${testId}:${subjectId}` -> section_order
+  orderResults.forEach((res) => res.rows.forEach((r) => { sectionOrder[`${r.test_id}:${r.subject_id}`] = r.section_order; }));
+  const testIdByAttempt = Object.fromEntries(attempts.map((a) => [a.id, a.test_id]));
 
-  return attachResponses(sections, responses || []).map(({ name, correct, wrong, skipped, total }) => ({
-    name,
-    correct,
-    wrong,
-    skipped,
-    total,
-  }));
+  rows.forEach((r) => {
+    (out[r.attempt_id] = out[r.attempt_id] || []).push({
+      name: r.subject_name || "General",
+      correct: Number(r.correct), wrong: Number(r.wrong), skipped: Number(r.skipped), total: Number(r.total),
+      _order: sectionOrder[`${testIdByAttempt[r.attempt_id]}:${r.subject_id}`] ?? 999,
+    });
+  });
+  Object.keys(out).forEach((id) => {
+    out[id] = out[id].sort((x, y) => x._order - y._order).map(({ _order, ...rest }) => rest);
+  });
+  return out;
 }
 
 // Sums marks across a test's questions — used to seed max_score on reattempt.
@@ -518,31 +636,30 @@ async function computeMaxScore(testType, testId) {
    GET /api/tests/history
 --------------------------------------------------------------------- */
 router.get("/history", requireAuth, route(async (req, res) => {
+  const limit = Math.min(parseInt(req.query.limit, 10) || 200, 500); // newest first; keeps the payload bounded
+
   const { data: rows, error } = await supabaseAdmin
     .from("user_test_attempts")
     .select("*")
     .eq("user_id", req.userId)
     .not("completed_at", "is", null)
-    .order("started_at", { ascending: false });
+    .order("started_at", { ascending: false })
+    .limit(limit);
 
   if (error) return res.status(500).json({ error: error.message });
   if (!rows.length) return res.json([]);
 
-  const metaMap = await fetchTestMetaMap(rows);
-  const formatted = await Promise.all(
-    rows.map(async (r) => {
-      const base = formatHistoryRow(r, metaMap);
-      if (r.test_type === "FULL" || r.test_type === "PYQ") {
-        try { base.sectionBreakdown = await buildSectionBreakdown(r); }
-        catch { base.sectionBreakdown = null; }
-      } else {
-        base.sectionBreakdown = null;
-      }
-      return base;
-    })
-  );
+  const [metaMap, breakdowns] = await Promise.all([
+    fetchTestMetaMap(rows),
+    buildSectionBreakdownsBatch(rows.filter((r) => r.test_type === "FULL" || r.test_type === "PYQ"))
+      .catch(() => ({})),
+  ]);
 
-  res.json(formatted);
+  res.json(rows.map((r) => {
+    const base = formatHistoryRow(r, metaMap);
+    base.sectionBreakdown = breakdowns[r.id] || null;
+    return base;
+  }));
 }));
 
 /* ---------------------------------------------------------------------
@@ -565,7 +682,7 @@ router.get("/attempts/:attemptId", requireAuth, route(async (req, res) => {
   const meta = metaMap[`${attempt.test_type}:${attempt.test_id}`] || { title: "Untitled test", duration: 0, label: attempt.test_type };
 
   const [rawSections, { data: responses }] = await Promise.all([
-    loadSections(attempt.test_type, attempt.test_id, lang),
+    loadSectionsCached(attempt.test_type, attempt.test_id, lang),
     supabaseAdmin
       .from("user_question_responses")
       .select("question_id, selected_option, is_correct, time_spent_seconds")
@@ -661,7 +778,7 @@ router.post("/reattempt", requireAuth, route(async (req, res) => {
         time data lives permanently in the DB
      3. Updates user_test_attempts with score, accuracy, completed_at etc.
 --------------------------------------------------------------------- */
-router.post("/attempts/:attemptId/submit", requireAuth, route(async (req, res) => {
+async function submitHandler(req, res) {
   const { attemptId } = req.params;
   const {
     answers = {},
@@ -682,23 +799,21 @@ router.post("/attempts/:attemptId/submit", requireAuth, route(async (req, res) =
   if (attemptError || !attempt) return res.status(404).json({ error: "Attempt not found" });
   if (attempt.completed_at) return res.status(400).json({ error: "Attempt already submitted" });
 
-  // 2. Load all questions for this test (need correct_option + marks + negative_marking)
-  let sections;
+  // 2. Load the answer key — lean (5 columns), one query, cached (see loadScoringQuestions)
+  let scoringQuestions;
   try {
-    sections = await loadSections(attempt.test_type, attempt.test_id);
-    if (!sections || !sections.length) {
-      return res.status(500).json({ error: "No sections found for this test" });
+    scoringQuestions = await loadScoringQuestions(attempt.test_type, attempt.test_id);
+    if (!scoringQuestions.length) {
+      return res.status(500).json({ error: "No questions found for this test" });
     }
   } catch (err) {
-    return res.status(500).json({ error: "loadSections failed: " + err.message });
+    return res.status(500).json({ error: "Loading questions failed: " + err.message });
   }
 
   // SSC GD: keep only the language section the student took, so the other
   // language's questions aren't counted as skipped.
-  const gd = applyGDLanguageForSubmit(sections, { language, answers });
-  sections = gd.sections;
-
-  const allQuestions = sections.flatMap((s) => s.questions);  // 3. Build response rows
+  const gd = applyGDLanguageForSubmit([{ name: "all", questions: scoringQuestions }], { language, answers });
+  const allQuestions = gd.sections.flatMap((s) => s.questions);  // 3. Build response rows
   const marksPerQ     = allQuestions[0] && allQuestions[0].marks != null ? allQuestions[0].marks : 1;
   const negativePerQ  = allQuestions[0] && allQuestions[0].negative_marking != null ? allQuestions[0].negative_marking : 0.25;
 
@@ -778,63 +893,25 @@ router.post("/attempts/:attemptId/submit", requireAuth, route(async (req, res) =
   if (updateError) return res.status(500).json({ error: updateError.message });
 
 
-// 5c. Decrement the user's free trial test credit (floor at 0, never
-  // negative). This is what useSubscription.js reads to compute
-  // testsLocked — without this, credits_remaining never moves and tests
-  // never lock after the free trial is used up. Applies to every test type.
-  try {
-    await pool.query(
+// 5b / 5c / 6 — these follow-ups don't depend on each other, so they run
+  // TOGETHER (it used to be five round trips one after another before the reply
+  // went out). They still finish BEFORE we respond, because the app refreshes the
+  // free-credit count and daily goal the moment the submit returns.
+  await Promise.all([
+    // free-trial credit: floor at 0, never negative (read by useSubscription → testsLocked)
+    pool.query(
       `UPDATE free_credits SET credits_remaining = GREATEST(credits_remaining - 1, 0) WHERE user_id = $1`,
       [req.userId]
-    );
-  } catch (creditErr) {
-    console.error("[submit] free credit decrement failed:", creditErr.message);
-  }
-  // 5b. Update today's daily-goal progress with the actual attempted count.
-  // This is the missing link: incrementGoal() exists in GoalContext but
-  // nothing in the test-taking flow ever called it, so the daily goal
-  // counter never moved no matter how many questions were answered.
-  // Done here (server-side, at submit) rather than per-click on the
-  // frontend so re-selecting an answer can't double-count, and so it
-  // can't be missed if the frontend forgets to fire a separate request.
-  if (attempted > 0) {
-    try {
-      // IST-safe calendar date, not new Date().toISOString() — that's UTC,
-      // which would misfile anything submitted ~12:00am–5:29am IST under
-      // the previous day (same class of bug as the frontend's analytics
-      // date-key issue).
-      const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
-      const today = new Date(Date.now() + IST_OFFSET_MS).toISOString().split("T")[0];
-      // daily_goal_logs.user_id FKs to profiles(id), not users(id) — make
-      // sure the row exists first (see goal.routes.js for the same fix).
-      await pool.query(
-        `INSERT INTO profiles (id) VALUES ($1) ON CONFLICT (id) DO NOTHING`,
-        [req.userId]
-      );
-      const userResult = await pool.query(
-        `SELECT daily_goal_target FROM users WHERE id = $1 LIMIT 1`,
-        [req.userId]
-      );
-      const defaultTarget =
-        (userResult.rows[0] && userResult.rows[0].daily_goal_target) != null
-          ? userResult.rows[0].daily_goal_target
-          : 50;
-      await pool.query(
-        `INSERT INTO daily_goal_logs (user_id, log_date, questions_done, target)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (user_id, log_date)
-         DO UPDATE SET questions_done = daily_goal_logs.questions_done + $3`,
-        [req.userId, today, attempted, defaultTarget]
-      );
-    } catch (goalErr) {
-      // Never let a goal-tracking hiccup break the actual test submission —
-      // but do log it, so a future failure here doesn't go unnoticed again.
-      console.error("[submit] daily goal update failed:", goalErr.message);
-    }
-  }
+    ).catch((e) => console.error("[submit] free credit decrement failed:", e.message)),
 
-  // 6. Delete any saved pause state from Redis
-  await redisClient.del(`pause:${attemptId}`).catch(() => {});
+    // today's daily-goal progress with the real attempted count (never breaks the submit)
+    attempted > 0
+      ? updateDailyGoal(req.userId, attempted).catch((e) => console.error("[submit] daily goal update failed:", e.message))
+      : null,
+
+    // the saved pause snapshot + ownership cache aren't needed any more
+    redisClient.del(`pause:${attemptId}`, `own:${attemptId}`).catch(() => {}),
+  ]);
 
   res.json({
     attemptId,
@@ -845,6 +922,23 @@ router.post("/attempts/:attemptId/submit", requireAuth, route(async (req, res) =
     timeTakenSecs,
     autoSubmitted,
   });
+}
+
+// One submit per attempt at a time. A double-tap, or a retry racing the first
+// request, used to score the test twice (credit used twice, daily goal counted twice).
+router.post("/attempts/:attemptId/submit", requireAuth, route(async (req, res) => {
+  const lockKey = `lock:submit:${req.params.attemptId}`;
+  let acquired = true;
+  try { acquired = (await withTimeout(redisClient.set(lockKey, "1", "EX", 30, "NX"), 400)) === "OK"; }
+  catch { acquired = true; } // Redis hiccup → never block a student from submitting
+  if (!acquired) {
+    return res.status(409).json({ error: "Your test is already being submitted. Please wait a moment." });
+  }
+  try {
+    await submitHandler(req, res);
+  } finally {
+    redisClient.del(lockKey).catch(() => {});
+  }
 }));
 
 /* ---------------------------------------------------------------------
@@ -859,30 +953,38 @@ router.post("/attempts/:attemptId/submit", requireAuth, route(async (req, res) =
 router.post("/attempts/:attemptId/pause", requireAuth, route(async (req, res) => {
   const { attemptId } = req.params;
 
-  // Verify ownership before touching Redis
-  const { data: attempt, error } = await supabaseAdmin
-    .from("user_test_attempts")
-    .select("id, completed_at")
-    .eq("id", attemptId)
-    .eq("user_id", req.userId)
-    .single();
-
-  if (error || !attempt) return res.status(404).json({ error: "Attempt not found" });
-  // A late auto-save arriving after submit must not recreate the snapshot
-  if (attempt.completed_at) return res.status(400).json({ error: "Attempt already submitted" });
-
   const body = req.body;
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return res.status(400).json({ error: "Invalid state" });
   }
+  const json = JSON.stringify(body);
+  if (json.length > 200000) return res.status(413).json({ error: "Saved state too large" });
+
+  // Ownership check. Every student's test auto-saves every ~30s, so hitting
+  // Postgres each time would be thousands of queries a minute at scale. After
+  // the first successful check the owner is remembered in Redis, making every
+  // later save a single Redis write.
+  const ownKey = `own:${attemptId}`;
+  let owner = null;
+  try { owner = await withTimeout(redisClient.get(ownKey), 400); } catch { /* fall back to the database */ }
+
+  if (owner !== req.userId) {
+    const { data: attempt, error } = await supabaseAdmin
+      .from("user_test_attempts")
+      .select("id, completed_at")
+      .eq("id", attemptId)
+      .eq("user_id", req.userId)
+      .single();
+
+    if (error || !attempt) return res.status(404).json({ error: "Attempt not found" });
+    // A late auto-save arriving after submit must not recreate the snapshot
+    if (attempt.completed_at) return res.status(400).json({ error: "Attempt already submitted" });
+
+    redisClient.set(ownKey, req.userId, "EX", 3600).catch(() => {});
+  }
 
   const SEVEN_DAYS = 60 * 60 * 24 * 7;
-  await redisClient.set(
-    `pause:${attemptId}`,
-    JSON.stringify(body),
-    "EX",
-    SEVEN_DAYS
-  );
+  await redisClient.set(`pause:${attemptId}`, json, "EX", SEVEN_DAYS);
 
   res.json({ saved: true });
 }));
