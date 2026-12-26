@@ -82,6 +82,16 @@ async function fetchAll(build) {
   return rows;
 }
 
+/**
+ * Admin screens save tiers as "TIER_1"/"TIER_2"; older rows may be "Tier-1".
+ * Match every spelling so Tier 1 and Tier 2 really separate. tier IS NULL = both tiers.
+ */
+const tierOrFilter = (tier) => {
+  const n = String(tier).replace(/\D/g, "");
+  const names = [`TIER_${n}`, `Tier-${n}`, `Tier_${n}`, `Tier ${n}`, `TIER-${n}`, `tier_${n}`, n];
+  return `tier.is.null,tier.in.(${names.map((x) => `"${x}"`).join(",")})`;
+};
+
 const getUser = () => {
   try { return JSON.parse(localStorage.getItem("speedmock_user")); } catch { return null; }
 };
@@ -200,7 +210,7 @@ export function useTopics(examId, subjectCode, tier = null) {
             .select("id, topic_id", { count: "exact" })
             .eq("subject_id", subjectData.id)
             .eq("status", "PUBLISHED");
-          if (tier) q = q.or(`tier.is.null,tier.eq.Tier-${tier}`);
+          if (tier) q = q.or(tierOrFilter(tier));
           return q.order("id", { ascending: true });
         });
 
@@ -310,7 +320,7 @@ export function useQuestions(topicId, language = "en", tier = null) {
             )
             .eq("topic_id", topicId)
             .eq("status", "PUBLISHED");
-          if (tier) q = q.or(`tier.is.null,tier.eq.Tier-${tier}`); // NULL tier = both tiers
+          if (tier) q = q.or(tierOrFilter(tier)); // NULL tier = both tiers
           return q.order("created_at", { ascending: true }).order("id", { ascending: true });
         });
 
