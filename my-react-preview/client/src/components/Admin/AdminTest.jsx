@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { apiFetch } from "../../services/apiFetch";
 import { AdminModal, ConfirmDialog, Toast, useToast } from "./AdminPanel";
+import { TierSelect, TierBadge, isTieredExam, normalizeTier } from "./adminTier";
 
 const TEST_TYPES = [
   { id:"pyq",     label:"PYQ Paper",      icon:"📜" },
@@ -13,7 +14,7 @@ const emptyForm = () => ({
   testType:"pyq", examId:"", subjectId:"", topicId:"",
   testName:"", testYear: new Date().getFullYear(),
   totalQuestions:100, durationMinutes:60, displayOrder:0,
-  description:"", testDate:"", testNumber:1,
+  description:"", testDate:"", testNumber:1, tier:"",
 });
 
 export default function AdminTests({ onViewQuestions }) {
@@ -25,6 +26,7 @@ export default function AdminTests({ onViewQuestions }) {
   const [loading, setLoading]     = useState(true);
   const [examFilter, setExamFilter]   = useState("");
   const [typeFilter, setTypeFilter]   = useState("");
+  const [tierFilter, setTierFilter]   = useState("");
   const [search, setSearch]           = useState("");
   const [modalOpen, setModalOpen]     = useState(false);
   const [editing, setEditing]         = useState(null);
@@ -131,6 +133,7 @@ export default function AdminTests({ onViewQuestions }) {
       totalQuestions: t.total_questions, durationMinutes: t.duration_minutes,
       displayOrder: t.display_order || 0, description: t.description || "",
       testDate: t.test_date || "", testNumber: t.test_number || 1,
+      tier: normalizeTier(t.tier),
     });
     setFormError(null);
     setModalOpen(true);
@@ -153,6 +156,8 @@ export default function AdminTests({ onViewQuestions }) {
         durationMinutes: Number(form.durationMinutes), displayOrder: Number(form.displayOrder),
         description: form.description || undefined, testDate: form.testDate || undefined,
         testNumber: Number(form.testNumber),
+        // CGL / CHSL only. null clears a tier when editing; undefined leaves non-tiered exams alone.
+        tier: formTiered ? (normalizeTier(form.tier) || (editing ? null : undefined)) : undefined,
       };
 
       const { ok, data } = editing
@@ -179,6 +184,9 @@ export default function AdminTests({ onViewQuestions }) {
     finally { setDeleting(false); }
   };
 
+  const formTiered = isTieredExam(exams, form.examId);
+  const visibleTests = tierFilter ? tests.filter(t => normalizeTier(t.tier) === tierFilter) : tests;
+
   const typeLabel = (type) => TEST_TYPES.find(t=>t.id===type)?.label || type;
   const typeIcon  = (type) => TEST_TYPES.find(t=>t.id===type)?.icon  || "📝";
 
@@ -194,13 +202,18 @@ export default function AdminTests({ onViewQuestions }) {
           <option value="">All Types</option>
           {TEST_TYPES.map(t=><option key={t.id} value={t.id}>{t.label}</option>)}
         </select>
+        <select className="adm-select" value={tierFilter} onChange={e=>setTierFilter(e.target.value)}>
+          <option value="">All Tiers</option>
+          <option value="TIER_1">Tier 1</option>
+          <option value="TIER_2">Tier 2</option>
+        </select>
         <button className="adm-btn adm-btn-ghost" onClick={openBatchModal}>⚡ Generate Batches</button>
         <button className="adm-btn adm-btn-primary" onClick={openCreate}>+ New Test</button>
       </div>
 
       <div className="adm-table-wrap">
         {loading ? <div className="adm-loading"><div className="adm-spinner"/>Loading tests...</div>
-        : tests.length === 0 ? (
+        : visibleTests.length === 0 ? (
           <div className="adm-empty">
             <div className="adm-empty-icon">📭</div>
             <div className="adm-empty-title">No tests found</div>
@@ -208,13 +221,14 @@ export default function AdminTests({ onViewQuestions }) {
           </div>
         ) : (
           <table className="adm-table">
-            <thead><tr><th>Test Name</th><th>Exam</th><th>Type</th><th>Questions</th><th>Duration</th><th>Active</th><th></th></tr></thead>
+            <thead><tr><th>Test Name</th><th>Exam</th><th>Type</th><th>Tier</th><th>Questions</th><th>Duration</th><th>Active</th><th></th></tr></thead>
             <tbody>
-              {tests.map(t => (
+              {visibleTests.map(t => (
                 <tr key={`${t._type}-${t.id}`} className="clickable" onClick={()=>openEdit(t)}>
                   <td>{typeIcon(t._type)} {t.test_name}{t.test_year ? ` (${t.test_year})` : ""}</td>
                   <td><span className="adm-badge grey">{t.exam_id}</span></td>
                   <td><span className="adm-badge purple">{typeLabel(t._type)}</span></td>
+                  <td><TierBadge tier={t.tier}/></td>
                   <td className="adm-mono">{t.total_questions}</td>
                   <td className="adm-mono">{t.duration_minutes}m</td>
                   <td><span className={`adm-badge ${t.is_active ? "green" : "grey"}`}>{t.is_active ? "Yes" : "No"}</span></td>
@@ -281,6 +295,13 @@ export default function AdminTests({ onViewQuestions }) {
               </div>
             )}
           </div>
+        )}
+
+        {formTiered && (
+          <TierSelect value={form.tier} onChange={v=>setForm(f=>({...f, tier:v}))}
+            label="Tier (SSC CGL / CHSL)"
+            hint="Pick which tier this test belongs to. Leave as “No specific tier” for a test that covers both."
+            style={{maxWidth:260}}/>
         )}
 
         <div className="adm-field">
