@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from "react";
 import { useBookmark } from "../../../services/usePractice";
 import { useTheme } from "../../../context/ThemeContext";
 
@@ -100,14 +100,22 @@ animation:ts-rise .3s ease both;flex-wrap:wrap;gap:10px;flex-shrink:0}
 .ts-q-marks .pos{color:var(--green)}
 .ts-q-marks .neg{color:var(--red)}
 
-/* bookmark button */
+/* SAVE-TO-BOOKMARKS button (amber). Saved questions go to the Bookmarks page
+   so they can be practised later. It is NOT "Mark for Review" (purple) — that
+   only flags a question inside the current attempt. */
 .ts-bookmark-btn{
-  width:36px;height:36px;border-radius:9px;background:var(--bg3);border:1px solid var(--b);
-  display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:15px;
-  color:var(--m);transition:all .2s;flex-shrink:0;
+  height:38px;padding:0 12px;border-radius:10px;background:var(--bg3);
+  border:1px solid rgba(245,158,11,.45);color:var(--amber);
+  display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;
+  font-size:12px;font-weight:700;font-family:'Outfit',sans-serif;transition:all .2s;flex-shrink:0;
 }
-.ts-bookmark-btn:hover{border-color:rgba(245,158,11,.4);color:var(--amber)}
-.ts-bookmark-btn.active{background:rgba(245,158,11,.12);border-color:rgba(245,158,11,.4);color:var(--amber)}
+.ts-bookmark-btn:hover{background:rgba(245,158,11,.12)}
+.ts-bookmark-btn.active{background:rgba(245,158,11,.2);border-color:var(--amber)}
+.ts-pal-bm{
+  position:absolute;top:-5px;left:-5px;width:15px;height:15px;border-radius:50%;
+  display:flex;align-items:center;justify-content:center;
+  background:var(--bg2);color:var(--amber);border:1px solid var(--amber);
+}
 .ts-bookmark-toast{
   position:fixed;bottom:24px;left:50%;transform:translateX(-50%);
   background:var(--bg3);border:1px solid rgba(245,158,11,.35);border-radius:10px;
@@ -125,7 +133,15 @@ animation:ts-rise .3s ease both;flex-wrap:wrap;gap:10px;flex-shrink:0}
   content:"";position:absolute;top:0;left:0;right:0;height:3px;border-radius:16px 16px 0 0;
   background:linear-gradient(90deg,var(--f),transparent);
 }
-.ts-q-text{font-size:15px;line-height:1.8;color:var(--t);margin-bottom:24px}
+.ts-q-text{font-size:15px;line-height:1.8;color:var(--t);margin-bottom:24px;white-space:pre-wrap;overflow-wrap:anywhere}
+.ts-q-pane{display:block}
+.ts-fit-box,.ts-fit-content{display:block}
+@media (hover:none){.ts-img-zoom-hint{opacity:.9}}
+.ts-q-more{
+  display:none;position:absolute;left:0;right:0;bottom:0;height:38px;align-items:flex-end;justify-content:center;
+  padding-bottom:3px;pointer-events:none;font-size:10.5px;font-weight:800;letter-spacing:.5px;color:var(--f);
+  background:linear-gradient(to bottom,transparent,var(--bg2) 85%);
+}
 
 /* ── IMAGE CONTENT (questions & options from Cloudflare CDN) ── */
 .ts-img-wrap{
@@ -157,11 +173,11 @@ animation:ts-rise .3s ease both;flex-wrap:wrap;gap:10px;flex-shrink:0}
 .ts-img-wrap:hover .ts-img-zoom-hint{opacity:1}
 
 /* question image — slightly larger */
-.ts-q-image-wrap img{max-height:380px;width:auto;margin:0 auto;display:block}
+.ts-q-image-wrap img{width:auto;max-width:100%;margin:0 auto;display:block}
 .ts-q-image-wrap{width:100%;text-align:center;margin-bottom:8px}
 
 /* option image */
-.ts-option-img-wrap img{max-height:120px}
+.ts-option-img-wrap img{max-height:180px}
 
 /* ── LIGHTBOX (zoom modal) ── */
 .ts-lightbox-overlay{
@@ -203,7 +219,7 @@ transform:scale(0);transition:transform .15s}
 .ts-option-label{font-size:11px;font-weight:700;color:var(--m2);flex-shrink:0;margin-top:2px;
 font-family:'DM Mono',monospace}
 .ts-option.selected .ts-option-label{color:var(--f)}
-.ts-option-text{font-size:14px;color:var(--t);line-height:1.6}
+.ts-option-text{font-size:14px;color:var(--t);line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
 
 /* ── BOTTOM ACTION BAR ── */
 .ts-actions{
@@ -299,7 +315,7 @@ background:var(--green);border:1.5px solid var(--bg2)}
   font-size:10px;font-weight:800;letter-spacing:2px;text-transform:uppercase;
   color:var(--f);margin-bottom:6px;
 }
-.ts-explanation-text{font-size:13.5px;line-height:1.7;color:var(--t)}
+.ts-explanation-text{font-size:13.5px;line-height:1.7;color:var(--t);white-space:pre-wrap;overflow-wrap:anywhere}
 
 /* review mode topbar badge (replaces timer) */
 .ts-review-badge{
@@ -391,6 +407,34 @@ font-size:11px;align-items:center;border-bottom:1px solid var(--b)}
   font-family:'DM Mono',monospace; font-size:10.5px;
 }
 
+.ts-ico{display:block;flex-shrink:0}
+.ts-bookmark-toast.err{border-color:rgba(239,68,68,.45);color:var(--red)}
+.ts-pause-btn{gap:6px;padding:8px 14px}
+.ts-more-btn{display:none}
+
+/* "more" menu (phones): language, theme, fullscreen live here so the top bar stays clean */
+.ts-more-overlay{position:fixed;inset:0;z-index:1250;background:rgba(0,0,0,.35)}
+.ts-more-menu{
+  position:fixed;top:calc(56px + env(safe-area-inset-top));right:10px;z-index:1260;
+  width:min(290px,calc(100vw - 20px));background:var(--bg2);border:1px solid var(--b);
+  border-radius:14px;padding:8px;box-shadow:0 16px 40px rgba(0,0,0,.45);
+  animation:ts-pop .18s ease both;
+}
+.ts-more-label{font-size:10px;font-weight:800;letter-spacing:1.5px;text-transform:uppercase;color:var(--m);padding:6px 10px 6px}
+.ts-more-lang{display:flex;gap:6px;padding:0 6px 10px}
+.ts-more-lang button{
+  flex:1;padding:11px;border-radius:10px;border:1px solid var(--b);background:var(--bg3);
+  color:var(--t);font-weight:700;font-size:13.5px;cursor:pointer;font-family:'Outfit',sans-serif;
+}
+.ts-more-lang button.active{background:var(--f);border-color:var(--f);color:#fff}
+.ts-more-row{
+  display:flex;align-items:center;gap:12px;width:100%;padding:13px 10px;border-radius:10px;
+  border:none;background:transparent;color:var(--t);font-size:13.5px;font-weight:600;
+  cursor:pointer;font-family:'Outfit',sans-serif;text-align:left;
+}
+.ts-more-row:hover{background:var(--bg3)}
+.ts-more-row .ts-ico{color:var(--f)}
+
 @media(max-width:900px){
   .ts-main{padding:18px 20px}
 }
@@ -407,46 +451,71 @@ font-size:11px;align-items:center;border-bottom:1px solid var(--b)}
   .ts-body{flex-direction:column}
   .ts-jump-topbar-btn{display:flex}
 
-  /* compact top bar: one row */
-  .ts-topbar{gap:8px;padding:8px 12px;flex-wrap:nowrap}
-  .ts-brand{display:none}
-  .ts-timer{padding:5px 10px;gap:5px}
+  /* ── TOP BAR (phones) ──
+     Before: timer + jump + EN|हि + theme + pause all squeezed into ~32px
+     grey icons. Now one clean row of big, high-contrast 40px targets:
+       [ timer(s) ]  ......  [ palette ] [ pause ] [ ⋯ more ]
+     Language / theme / fullscreen moved into the ⋯ menu. */
+  .ts-topbar{gap:8px;padding:6px 10px;min-height:54px;flex-wrap:nowrap}
+  .ts-brand,.ts-exam-name,.ts-timer-lbl{display:none}
+  .ts-desktop-only{display:none !important}
+  .ts-timer{padding:6px 10px;gap:5px;min-width:0;border-radius:10px}
+  .ts-timer-icon{font-size:12px}
   .ts-timer-val{font-size:15px;letter-spacing:.5px}
-  .ts-timer-lbl,.ts-exam-name,.ts-fs-btn,.ts-pause-lbl{display:none}
-  .ts-top-actions{gap:6px;margin-left:auto}
-  .ts-icon-btn{width:32px;height:32px}
-  .ts-lang-btn{padding:5px 8px}
-  .ts-review-badge{padding:5px 10px;font-size:10px}
+  .ts-top-actions{gap:8px;margin-left:auto}
+  .ts-icon-btn{width:40px;height:40px;border-radius:10px;color:var(--t);background:var(--bg3);border-color:var(--m2)}
+  .ts-more-btn{display:flex}
+  .ts-pause-btn{width:40px;height:40px;padding:0;justify-content:center;border-radius:10px;color:var(--t);border-color:var(--m2)}
+  .ts-pause-lbl{display:none}
+  .ts-jump-topbar-btn{height:40px;padding:0 12px;border-radius:10px;gap:7px;font-size:13px}
+  .ts-jump-topbar-count{font-size:11.5px;padding:2px 8px}
+  .ts-review-badge{padding:6px 10px;font-size:10px}
 
   /* compact section tabs */
-  .ts-section-tabs{padding:6px 10px;gap:6px}
-  .ts-section-tab{padding:6px 10px;font-size:11px;gap:6px}
+  .ts-section-tabs{padding:5px 10px;gap:6px}
+  .ts-section-tab{padding:5px 10px;font-size:10.5px;gap:5px}
 
   /* main area */
   .ts-main{padding:10px 12px}
   .ts-main-live{overflow:hidden}
-  .ts-q-header{margin-bottom:8px;gap:6px}
+  .ts-q-header{margin-bottom:6px;gap:6px}
   .ts-q-number{font-size:1.2rem}
   .ts-q-marks{gap:8px}
-  .ts-bookmark-btn{width:32px;height:32px;font-size:14px}
+  .ts-bookmark-btn{width:34px;height:34px;padding:0}
+  .ts-bm-lbl{display:none}
+  .ts-bookmark-toast{bottom:calc(84px + env(safe-area-inset-bottom));max-width:calc(100vw - 24px);text-align:center}
 
-  .ts-q-card{padding:12px;margin-bottom:8px;border-radius:12px}
+  .ts-q-card{padding:10px 12px;margin-bottom:8px;border-radius:12px}
+  /* ── NO SCROLLING: the question + options are auto-fitted to the screen ──
+     A small script (see runFit in the component) measures the space left on the
+     phone and shrinks, in this order: 1) the text a little, 2) pictures, 3) the text
+     a little more — just enough that the WHOLE question and all 4 options are
+     visible at once. Only an extreme case (e.g. a huge reading passage) falls back
+     to scrolling, with a "scroll" hint. */
   .ts-main-live .ts-q-card{flex:1;min-height:0;display:flex;flex-direction:column}
-  .ts-main-live .ts-q-scroll{
-    flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding-bottom:8px;
-  }
+  .ts-main-live .ts-fit-box{flex:1;min-height:0;overflow:hidden;position:relative}
+  .ts-main-live .ts-fit-box[data-fit="overflow"]{overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+  .ts-main-live .ts-fit-content{display:flex;flex-direction:column;min-height:100%}
+  .ts-main-live .ts-q-pane{flex:0 0 auto}
   .ts-q-text{font-size:14px;line-height:1.65;margin-bottom:8px}
+  .ts-main-live .ts-q-text{font-size:calc(14px * var(--fs,1));line-height:1.5;margin-bottom:calc(8px * var(--fs,1))}
   .ts-main-live .ts-options{
-    flex-shrink:0;max-height:52vh;max-height:52dvh;overflow-y:auto;
-    gap:6px;padding-top:10px;border-top:1px solid var(--b);
+    flex:0 0 auto;margin-top:auto;gap:calc(6px * var(--fs,1));
+    padding-top:calc(10px * var(--fs,1));border-top:1px solid var(--b);
   }
+  /* transitions would make the browser report half-animated sizes while measuring */
+  .ts-main-live .ts-option{padding:calc(9px * var(--fs,1)) 12px;gap:calc(10px * var(--fs,1));transition:border-color .15s,background .15s}
+  .ts-main-live .ts-option-text{font-size:calc(13.5px * var(--fs,1));line-height:1.4}
+  .ts-main-live .ts-option-radio{width:calc(20px * var(--fs,1));height:calc(20px * var(--fs,1))}
+  .ts-main-live .ts-q-image-wrap img{max-height:var(--q-cap,none)}
+  .ts-main-live .ts-option-img-wrap img{max-height:var(--o-cap,none)}
+  .ts-main-live .ts-q-more{display:flex;position:sticky;bottom:0;left:0;right:0;margin-top:-38px;flex-shrink:0}
   .ts-options{gap:6px}
   .ts-option{padding:9px 12px;gap:10px}
   .ts-option-radio{width:20px;height:20px}
   .ts-option-radio-fill{width:10px;height:10px}
   .ts-option-text{font-size:13.5px;line-height:1.5}
-  .ts-q-image-wrap img{max-height:32vh;max-height:32dvh}
-  .ts-option-img-wrap img{max-height:64px}
+  .ts-option-img-wrap img{max-height:110px}
 
   /* action bar: ONE row, always on screen */
   .ts-actions{
@@ -506,6 +575,46 @@ const inject = () => {
    the user leaves the screen. On the next open the test comes back
    PAUSED with a Resume button. Cleared automatically on submit.
 ════════════════════════════════════════════════════════════════ */
+/* ════════════════════════════════════════════════════════════════
+   ICONS — crisp SVGs. The old emoji icons were tiny and low-contrast
+   on phones; these inherit `color`, so they stay readable in both themes.
+════════════════════════════════════════════════════════════════ */
+const svgProps = (size) => ({
+  width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+  strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", className: "ts-ico", "aria-hidden": true,
+});
+const Ico = {
+  Bookmark: ({ filled = false, size = 18 }) => (
+    <svg {...svgProps(size)} fill={filled ? "currentColor" : "none"}>
+      <path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4.5L5 21V4a1 1 0 0 1 1-1z" />
+    </svg>
+  ),
+  Pause: ({ size = 18 }) => (
+    <svg {...svgProps(size)}><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor" /><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor" /></svg>
+  ),
+  Grid: ({ size = 18 }) => (
+    <svg {...svgProps(size)}><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></svg>
+  ),
+  More: ({ size = 18 }) => (
+    <svg {...svgProps(size)}><circle cx="12" cy="5" r="1.7" fill="currentColor" /><circle cx="12" cy="12" r="1.7" fill="currentColor" /><circle cx="12" cy="19" r="1.7" fill="currentColor" /></svg>
+  ),
+  Sun: ({ size = 18 }) => (
+    <svg {...svgProps(size)}><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></svg>
+  ),
+  Moon: ({ size = 18 }) => (
+    <svg {...svgProps(size)}><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" /></svg>
+  ),
+  Expand: ({ size = 18 }) => (
+    <svg {...svgProps(size)}><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5" /></svg>
+  ),
+};
+
+// A saved bookmark must point at the real question row (a UUID). In live tests
+// question.id already is that; in review mode it carries `questionId` instead.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isUuid = (v) => UUID_RE.test(String(v || ""));
+const bkey = (q) => q?.questionId || q?.id;
+
 const PROGRESS_MAX_AGE_MS = 12 * 60 * 60 * 1000; // ignore saves older than 12h
 
 const progressKey = (candidateId, test, attemptId) =>
@@ -664,7 +773,7 @@ function Lightbox({ src, onClose }) {
 function QuestionContent({ question, onZoom }) {
   return (
     <>
-      {question.text && <div className="ts-q-text">{question.text}</div>}
+      {question.text && <div className="ts-q-text">{String(question.text).trim()}</div>}
       {question.imageUrl && (
         <div className="ts-q-image-wrap">
           <SmartImage src={question.imageUrl} alt={`Question ${question.number}`} width={900} onZoom={onZoom} />
@@ -686,11 +795,11 @@ function QuestionContent({ question, onZoom }) {
 function OptionContent({ option, onZoom }) {
   // legacy: option is a plain string
   if (typeof option === "string") {
-    return <div className="ts-option-text">{option}</div>;
+    return <div className="ts-option-text">{String(option).trim()}</div>;
   }
   return (
     <>
-      {option.text && <div className="ts-option-text">{option.text}</div>}
+      {option.text && <div className="ts-option-text">{String(option.text).trim()}</div>}
       {option.imageUrl && (
         <SmartImage
           src={option.imageUrl}
@@ -881,6 +990,14 @@ export default function TestScreen({
   // Keep local display in sync if parent updates language (e.g. after re-fetch completes)
   useEffect(() => { setLanguage(initialLanguage); }, [initialLanguage]);
 
+  // Resumed test (refresh / another device): go back to the language the student chose
+  useEffect(() => {
+    if (restored?.language && restored.language !== initialLanguage) {
+      setLanguage(restored.language);
+      onLanguageChange?.(restored.language);
+    }
+  }, []); // eslint-disable-line
+
   const handleLangSwitch = (lang) => {
     setLanguage(lang);         // instant local UI update
     onLanguageChange?.(lang);  // tells TestRunner to re-fetch questions in new language
@@ -900,12 +1017,15 @@ export default function TestScreen({
   );      // {qId: optionIndex}
   const [marked, setMarked]       = useState(() => new Set(restored?.marked || [])); // qIds marked for review
   const [bookmarked, setBookmarked] = useState(() => new Set(restored?.bookmarked || [])); // qIds bookmarked for later
-  const [bookmarkToast, setBookmarkToast] = useState(null); // "added" | "removed" | null
+  const [bookmarkToast, setBookmarkToast] = useState(null); // "added" | "removed" | "failed" | "unsaved" | null
+  const [showMore, setShowMore] = useState(false);            // phone "⋯" menu
+  const toastTimer = useRef(null);
+  const bmPending = useRef(new Set());                         // bookmark saves still in flight
   const { bookmarked: persistedBookmarks, toggle: persistBookmark } = useBookmark();
 
   useEffect(() => {
     if (!persistedBookmarks || !persistedBookmarks.size) return;
-    setBookmarked((prev) => new Set([...prev, ...persistedBookmarks]));
+    setBookmarked((prev) => new Set([...prev, ...[...persistedBookmarks].filter((k) => !bmPending.current.has(k))]));
   }, [persistedBookmarks]);
   const [lightboxSrc, setLightboxSrc]     = useState(null); // image URL currently zoomed, or null
   const [showPaletteDrawer, setShowPaletteDrawer] = useState(false); // mobile bottom-sheet for question palette
@@ -1009,7 +1129,103 @@ export default function TestScreen({
   }, [currentSec]);
   useEffect(() => {
     if (qScrollRef.current) qScrollRef.current.scrollTop = 0;
+    if (fitBoxRef.current) fitBoxRef.current.scrollTop = 0;
   }, [currentQ]);
+
+  /* ── FIT TO SCREEN (phones, live test) ─────────────────────────────────
+     Measures the room available for the question + options and shrinks just enough
+     that everything is visible with no scrolling:
+       1) text 100% → 86%   2) pictures down to 30%   3) text 86% → 78%
+     If even that can't fit (a huge reading passage), the box scrolls and a hint shows. */
+  const fitBoxRef = useRef(null);
+  const fitContentRef = useRef(null);
+  const [fitState, setFitState] = useState("ok");   // "ok" | "overflow"
+  const [fitMore, setFitMore] = useState(false);
+
+  const runFit = useCallback(() => {
+    const box = fitBoxRef.current, content = fitContentRef.current;
+    if (!box || !content) return;
+
+    const setVars = (fs, qCap, oCap) => {
+      box.style.setProperty("--fs", String(fs));
+      box.style.setProperty("--q-cap", qCap == null ? "none" : `${Math.max(40, Math.round(qCap))}px`);
+      box.style.setProperty("--o-cap", oCap == null ? "none" : `${Math.max(32, Math.round(oCap))}px`);
+    };
+    const clearVars = () => ["--fs", "--q-cap", "--o-cap"].forEach((v) => box.style.removeProperty(v));
+
+    // only phones in a live test are fitted; desktop / review keep their natural layout
+    if (isReview || !window.matchMedia("(max-width: 640px)").matches) {
+      clearVars(); setFitState("ok"); return;
+    }
+
+    const fits = () => content.offsetHeight <= box.clientHeight + 1;
+    const squeeze = (lo, hi, apply) => {          // largest value in [lo, hi] that still fits (lo is known to fit)
+      for (let i = 0; i < 6; i++) {
+        const mid = (lo + hi) / 2;
+        apply(mid);
+        if (fits()) lo = mid; else hi = mid;
+      }
+      apply(lo);
+    };
+
+    // 0) natural size
+    setVars(1, null, null);
+    if (fits()) { setFitState("ok"); return; }
+
+    // 1) text down to 86%
+    setVars(0.86, null, null);
+    if (fits()) { squeeze(0.86, 1, (v) => setVars(v, null, null)); setFitState("ok"); return; }
+
+    // 2) pictures (measured at 86% text), down to 30%
+    const qImg = box.querySelector(".ts-q-image-wrap img");
+    const oImgs = Array.from(box.querySelectorAll(".ts-option-img-wrap img"));
+    const qH = qImg ? qImg.getBoundingClientRect().height : 0;
+    const oH = oImgs.reduce((m, el) => Math.max(m, el.getBoundingClientRect().height), 0);
+    const imgs = (k) => setVars(0.86, qH ? qH * k : null, oH ? oH * k : null);
+    if (qH || oH) {
+      imgs(0.3);
+      if (fits()) { squeeze(0.3, 1, imgs); setFitState("ok"); return; }
+    }
+
+    // 3) text down to 78% (pictures at 30%)
+    const tight = (v) => setVars(v, qH ? qH * 0.3 : null, oH ? oH * 0.3 : null);
+    tight(0.78);
+    if (fits()) { squeeze(0.78, 0.86, tight); setFitState("ok"); return; }
+
+    // 4) extreme case — keep it readable and let the box scroll
+    setVars(0.86, qH ? qH * 0.5 : null, oH ? oH * 0.5 : null);
+    setFitState("overflow");
+  }, [isReview]);
+
+  useLayoutEffect(() => {
+    runFit();
+    const box = fitBoxRef.current, content = fitContentRef.current;
+    if (!box || !content) return undefined;
+    let raf = 0;
+    const schedule = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(runFit); };
+    let ro;
+    if (typeof ResizeObserver !== "undefined") {   // re-fit when an image loads or the screen rotates / resizes
+      ro = new ResizeObserver(schedule);
+      ro.observe(box); ro.observe(content);
+    }
+    window.addEventListener("orientationchange", schedule);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(schedule);
+    return () => {
+      cancelAnimationFrame(raf);
+      if (ro) ro.disconnect();
+      window.removeEventListener("orientationchange", schedule);
+    };
+  }, [currentQ, language, isReview, runFit]);
+
+  // scroll hint — only in the extreme "overflow" case
+  useEffect(() => {
+    const box = fitBoxRef.current;
+    if (!box || fitState !== "overflow") { setFitMore(false); return undefined; }
+    const check = () => setFitMore(box.scrollHeight - box.scrollTop - box.clientHeight > 12);
+    check();
+    box.addEventListener("scroll", check, { passive: true });
+    return () => box.removeEventListener("scroll", check);
+  }, [fitState, currentQ]);
 
   // Theme is applied to <html> by ThemeProvider itself (context/ThemeContext.jsx) —
   // no local effect needed here, and having one caused it to fight with the
@@ -1047,20 +1263,39 @@ export default function TestScreen({
     });
   };
 
-  /* ── BOOKMARK — save question for later review (separate from "mark for review") ── */
-  const toggleBookmark = () => {
-    const isAdding = !bookmarked.has(question.id);
-    setBookmarked((prev) => {
+  /* ── BOOKMARK — save the question to the student's Bookmarks so it can be practised later ──
+     This is NOT "Mark for Review" (purple), which only flags a question inside this attempt. */
+  const flashToast = (kind) => {
+    setBookmarkToast(kind);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setBookmarkToast(null), kind === "failed" ? 2600 : 1800);
+  };
+
+  const toggleBookmark = async () => {
+    if (!question) return;
+    const key = bkey(question);
+    if (!isUuid(key)) { flashToast("unsaved"); return; } // demo / legacy ids can't be stored
+
+    const isAdding = !bookmarked.has(key);
+    const setKey = (on) => setBookmarked((prev) => {
       const next = new Set(prev);
-      if (isAdding) next.add(question.id);
-      else next.delete(question.id);
+      if (on) next.add(key); else next.delete(key);
       return next;
     });
 
-    setBookmarkToast(isAdding ? "added" : "removed");
-    setTimeout(() => setBookmarkToast(null), 1800);
+    setKey(isAdding);                      // instant feedback
+    flashToast(isAdding ? "added" : "removed");
 
-    persistBookmark(question.id, question.text);
+    bmPending.current.add(key);
+    try {
+      const r = persistBookmark(key, question.text || "");
+      if (r && typeof r.then === "function") await r;
+    } catch {
+      setKey(!isAdding);                   // couldn't save → undo and tell the student
+      flashToast("failed");
+    } finally {
+      bmPending.current.delete(key);
+    }
   };
 
   const goToQuestion = (idx) => {
@@ -1153,6 +1388,7 @@ export default function TestScreen({
       bookmarked: Array.from(bookmarked),
       visited: Array.from(visited),
       currentQ,
+      language,
       timePerQ: { ...timePerQRef.current },
       timeTakenSecs: durationSecs - timer.secondsLeft,
       secondsLeft: timer.secondsLeft,
@@ -1175,6 +1411,7 @@ export default function TestScreen({
       bookmarked: Array.from(bookmarked),
       visited: Array.from(visited),
       currentQ,
+      language,
       timePerQ: times,
       secondsLeft: timer.secondsLeft,
       ...(sectional ? { sectionTimeLeft, lockedSections: Array.from(lockedSections) } : {}),
@@ -1309,7 +1546,7 @@ export default function TestScreen({
               const status = getStatus(q);
               const isCurrent = q.id === question.id;
               const showDot = status === "marked" && answers[q.id] !== undefined;
-              const isBookmarked = bookmarked.has(q.id);
+              const isBookmarked = bookmarked.has(bkey(q));
               const isLocked = sectional && lockedSections.has(q.sectionId);
               return (
                 <button
@@ -1323,13 +1560,12 @@ export default function TestScreen({
                     if (closeAfterJump) setShowPaletteDrawer(false);
                   }}
                   style={{
-                    ...(isBookmarked ? { boxShadow: `${isCurrent ? "0 0 0 2px var(--bg2), 0 0 0 4px var(--f), " : ""}inset 0 0 0 2px var(--amber)` } : {}),
                     ...(isLocked ? { opacity: .4, cursor: "not-allowed" } : {}),
                   }}
                 >
                   {isLocked ? "🔒" : q.number}
                   {showDot && !isLocked && <span className="ts-palette-dot"/>}
-                  {isBookmarked && !isLocked && <span style={{ position:"absolute", top:-4, left:-4, fontSize:9 }}>🔖</span>}
+                  {isBookmarked && !isLocked && <span className="ts-pal-bm" title="Saved to Bookmarks"><Ico.Bookmark filled size={9} /></span>}
                 </button>
               );
             })}
@@ -1374,23 +1610,31 @@ export default function TestScreen({
         )}
 
         <div className="ts-top-actions">
-          <button className="ts-jump-topbar-btn" onClick={() => setShowPaletteDrawer(true)}>
-            🧭 <span className="ts-jump-topbar-count">{question.number}/{questions.length}</span>
+          <button className="ts-jump-topbar-btn" onClick={() => setShowPaletteDrawer(true)} aria-label="Open question palette">
+            <Ico.Grid size={18} />
+            <span className="ts-jump-topbar-count">{question.number}/{questions.length}</span>
           </button>
-          <div className="ts-lang-pill">
+
+          <div className="ts-lang-pill ts-desktop-only">
             <button className={`ts-lang-btn${language==="en"?" active":""}`} onClick={()=>handleLangSwitch("en")}>EN</button>
             <button className={`ts-lang-btn${language==="hi"?" active":""}`} onClick={()=>handleLangSwitch("hi")}>हि</button>
           </div>
-          <div className="ts-icon-btn" title={theme==="dark"?"Switch to light":"Switch to dark"}
-            onClick={toggleTheme}>
-            {theme === "dark" ? "🌙" : "☀️"}
+          <div className="ts-icon-btn ts-desktop-only" title={theme==="dark"?"Switch to light":"Switch to dark"} onClick={toggleTheme}>
+            {theme === "dark" ? <Ico.Moon size={16} /> : <Ico.Sun size={16} />}
           </div>
-          <div className="ts-icon-btn ts-fs-btn" title="Fullscreen" onClick={() => document.documentElement.requestFullscreen?.()}>⛶</div>
+          <div className="ts-icon-btn ts-desktop-only ts-fs-btn" title="Fullscreen" onClick={() => document.documentElement.requestFullscreen?.()}>
+            <Ico.Expand size={16} />
+          </div>
+
           {!isReview && (
-            <button className="ts-btn ts-btn-clear" style={{ padding: "8px 14px" }} onClick={() => handlePause("manual")}>
-              ⏸<span className="ts-pause-lbl"> Pause</span>
+            <button className="ts-btn ts-btn-clear ts-pause-btn" onClick={() => handlePause("manual")} aria-label="Pause test">
+              <Ico.Pause size={16} /><span className="ts-pause-lbl">Pause</span>
             </button>
           )}
+
+          <button className="ts-icon-btn ts-more-btn" onClick={() => setShowMore(v => !v)} aria-label="More options" aria-expanded={showMore}>
+            <Ico.More size={20} />
+          </button>
         </div>
       </div>
 
@@ -1436,27 +1680,35 @@ export default function TestScreen({
                 <span className="neg">✕ -{negMark}</span>
               </div>
               <button
-                className={`ts-bookmark-btn${bookmarked.has(question.id) ? " active" : ""}`}
+                className={`ts-bookmark-btn${bookmarked.has(bkey(question)) ? " active" : ""}`}
                 onClick={toggleBookmark}
-                title={bookmarked.has(question.id) ? "Remove bookmark" : "Bookmark this question"}
+                aria-pressed={bookmarked.has(bkey(question))}
+                title={bookmarked.has(bkey(question)) ? "Remove from Bookmarks" : "Save to Bookmarks (practise later)"}
               >
-                {bookmarked.has(question.id) ? "🔖" : "🏷️"}
+                <Ico.Bookmark filled={bookmarked.has(bkey(question))} size={17} />
+                <span className="ts-bm-lbl">{bookmarked.has(bkey(question)) ? "Saved" : "Save"}</span>
               </button>
             </div>
           </div>
 
           <div className="ts-q-card">
-            {/* question: scrolls inside its own box on phones, options stay pinned below */}
-            <div className="ts-q-scroll" ref={qScrollRef}>
-              <QuestionContent question={question} onZoom={setLightboxSrc} />
+            <div className="ts-fit-box" ref={fitBoxRef} data-fit={fitState}>
+            <div className="ts-fit-content" ref={fitContentRef}>
+            {/* question: never cropped — it takes the height it needs and scrolls inside its own box only if the screen is too small */}
+            <div className="ts-q-pane">
+              <div className="ts-q-scroll" ref={qScrollRef}>
+                <div className="ts-q-inner">
+                  <QuestionContent question={question} onZoom={setLightboxSrc} />
 
-              {/* Explanation — always visible in review mode */}
-              {isReview && question.explanation && (
-                <div className="ts-explanation">
-                  <div className="ts-explanation-label">Explanation</div>
-                  <div className="ts-explanation-text">{question.explanation}</div>
+                  {/* Explanation — always visible in review mode */}
+                  {isReview && question.explanation && (
+                    <div className="ts-explanation">
+                      <div className="ts-explanation-label">Explanation</div>
+                      <div className="ts-explanation-text">{question.explanation}</div>
+                    </div>
+                  )}
                 </div>
-              )}
+              </div>
             </div>
 
             <div className="ts-options">
@@ -1488,6 +1740,9 @@ export default function TestScreen({
                 );
               })}
             </div>
+            </div>
+            {fitState === "overflow" && fitMore && <div className="ts-q-more" aria-hidden="true">↓ Scroll to read more</div>}
+            </div>
           </div>
 
           {/* ── ACTION BAR ── */}
@@ -1506,7 +1761,7 @@ export default function TestScreen({
                   ✕ <span className="ts-lbl-full">Clear Response</span><span className="ts-lbl-short">Clear</span>
                 </button>
                 <button className="ts-btn ts-btn-mark" onClick={markAndNext}>
-                  🔖 <span className="ts-lbl-full">{marked.has(question.id) ? "Unmark" : "Mark for Review"} & Next</span>
+                  <Ico.Bookmark filled={marked.has(question.id)} size={16} /> <span className="ts-lbl-full">{marked.has(question.id) ? "Unmark" : "Mark for Review"} & Next</span>
                   <span className="ts-lbl-short">{marked.has(question.id) ? "Unmark" : "Mark"}</span>
                 </button>
               </div>
@@ -1583,10 +1838,34 @@ export default function TestScreen({
       {/* ── LIGHTBOX (image zoom) ── */}
       <Lightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />
 
+      {/* ── "MORE" MENU (phones) ── */}
+      {showMore && (
+        <>
+          <div className="ts-more-overlay" onClick={() => setShowMore(false)} />
+          <div className="ts-more-menu" role="menu">
+            <div className="ts-more-label">Language</div>
+            <div className="ts-more-lang">
+              <button className={language==="en"?"active":""} onClick={() => { handleLangSwitch("en"); setShowMore(false); }}>English</button>
+              <button className={language==="hi"?"active":""} onClick={() => { handleLangSwitch("hi"); setShowMore(false); }}>हिन्दी</button>
+            </div>
+            <button className="ts-more-row" onClick={() => { toggleTheme(); setShowMore(false); }}>
+              {theme === "dark" ? <Ico.Sun size={18} /> : <Ico.Moon size={18} />}
+              {theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+            </button>
+            <button className="ts-more-row" onClick={() => { document.documentElement.requestFullscreen?.(); setShowMore(false); }}>
+              <Ico.Expand size={18} /> Fullscreen
+            </button>
+          </div>
+        </>
+      )}
+
       {/* ── BOOKMARK TOAST ── */}
       {bookmarkToast && (
-        <div className="ts-bookmark-toast">
-          {bookmarkToast === "added" ? "🔖 Question bookmarked for review" : "Bookmark removed"}
+        <div className={`ts-bookmark-toast${bookmarkToast === "failed" || bookmarkToast === "unsaved" ? " err" : ""}`}>
+          {bookmarkToast === "added"   && <><Ico.Bookmark filled size={14} /> Saved to Bookmarks — practise it later</>}
+          {bookmarkToast === "removed" && "Removed from Bookmarks"}
+          {bookmarkToast === "failed"  && "Couldn't save the bookmark. Check your connection and try again."}
+          {bookmarkToast === "unsaved" && "This question can't be bookmarked from here."}
         </div>
       )}
 
