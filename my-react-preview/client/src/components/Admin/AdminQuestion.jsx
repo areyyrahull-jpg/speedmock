@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { apiFetch } from "../../services/apiFetch";
 import { AdminModal, ConfirmDialog, Toast, useToast } from "./AdminPanel";
+import { TierSelect, TierBadge, isTieredExam, normalizeTier } from "./adminTier";
 
 const PAGE_SIZE = 50;
 const DIFFICULTIES = ["EASY","MEDIUM","HARD"];
@@ -27,7 +28,7 @@ const emptyForm = () => ({
   explanation:"", explanationHi:"",
   difficulty:"MEDIUM", marks:1, negativeMarking:0.25,
   isPyq:true, pyqYear: new Date().getFullYear(),
-  testId:"", testType:"",
+  testId:"", testType:"", tier:"",
 });
 
 export default function AdminQuestions({ initialTest }) {
@@ -117,7 +118,8 @@ export default function AdminQuestions({ initialTest }) {
   const openCreate = () => {
     setEditing(null);
     setForm({ ...emptyForm(), examId: examFilter, subjectId: subjectFilter,
-      testId: initialTest?.id || "", testType: initialTest?._type || "" });
+      testId: initialTest?.id || "", testType: initialTest?._type || "",
+      tier: normalizeTier(initialTest?.tier) });
     setFormError(null);
     setModalOpen(true);
   };
@@ -136,7 +138,7 @@ export default function AdminQuestions({ initialTest }) {
       difficulty: q.difficulty||"MEDIUM", marks: q.marks||1,
       negativeMarking: q.negative_marking||0.25,
       isPyq: q.is_pyq, pyqYear: q.pyq_year || new Date().getFullYear(),
-      testId:"", testType:"",
+      testId:"", testType:"", tier: normalizeTier(q.tier),
     });
     setFormError(null);
     setModalOpen(true);
@@ -233,6 +235,8 @@ export default function AdminQuestions({ initialTest }) {
         negativeMarking: Number(form.negativeMarking),
         isPyq: form.isPyq, pyqYear: form.isPyq ? Number(form.pyqYear) : undefined,
         testId: form.testId||undefined, testType: form.testType||undefined,
+        // CGL / CHSL only. null clears a tier when editing.
+        tier: formTiered ? (normalizeTier(form.tier) || (editing ? null : undefined)) : undefined,
       };
 
       const { ok, data } = editing
@@ -260,6 +264,7 @@ export default function AdminQuestions({ initialTest }) {
   };
 
   const totalPages = Math.max(1, Math.ceil(total/PAGE_SIZE));
+  const formTiered = isTieredExam(exams, form.examId);
 
   return (
     <>
@@ -298,7 +303,7 @@ export default function AdminQuestions({ initialTest }) {
           <>
             <table className="adm-table">
               <thead>
-                <tr><th>Question</th><th>Subject</th><th>Difficulty</th><th>Correct</th><th>Type</th><th>Marks</th><th></th></tr>
+                <tr><th>Question</th><th>Subject</th><th>Difficulty</th><th>Correct</th><th>Type</th><th>Tier</th><th>Marks</th><th></th></tr>
               </thead>
               <tbody>
                 {questions.map(q=>(
@@ -311,6 +316,7 @@ export default function AdminQuestions({ initialTest }) {
                     <td><span className={`adm-badge ${q.difficulty==="EASY"?"green":q.difficulty==="HARD"?"amber":"grey"}`}>{q.difficulty}</span></td>
                     <td><span className="adm-badge green">{q.correct_option}</span></td>
                     <td><span className={`adm-badge ${q.is_pyq?"purple":"grey"}`}>{q.is_pyq?"PYQ":"Practice"}</span></td>
+                    <td><TierBadge tier={q.tier}/></td>
                     <td className="adm-mono">{q.marks}</td>
                     <td onClick={e=>e.stopPropagation()}>
                       <div className="adm-row-actions">
@@ -370,6 +376,13 @@ export default function AdminQuestions({ initialTest }) {
             </select>
           </div>
         </div>
+
+        {formTiered && (
+          <TierSelect value={form.tier} onChange={v=>setForm(f=>({...f, tier:v}))}
+            label="Tier (SSC CGL / CHSL)"
+            hint="Which tier this question appears in on the practice pages. “No specific tier” = shown in both."
+            style={{maxWidth:260}}/>
+        )}
 
         <div className="adm-row-2">
           <div className="adm-field">
@@ -494,7 +507,8 @@ export default function AdminQuestions({ initialTest }) {
               <select className="adm-select" style={{width:"100%"}} value={form.testId}
                 onChange={e=>{
                   const t = tests.find(x=>String(x.id)===e.target.value);
-                  setForm(f=>({...f,testId:e.target.value,testType:t?._type||""}));
+                  setForm(f=>({...f,testId:e.target.value,testType:t?._type||"",
+                    tier: f.tier || normalizeTier(t?.tier)})); // inherit the test's tier
                 }}>
                 <option value="">No test link</option>
                 {tests.map(t=><option key={`${t._type}-${t.id}`} value={t.id}>{t.test_name} ({t._type})</option>)}
