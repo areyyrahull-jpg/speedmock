@@ -20,7 +20,7 @@ function transformAttemptForReview(detail) {
   const questions = detail.sections.flatMap((sec, sIdx) =>
     sec.questions.map(q => ({
       id: `${sIdx}-${q.number}`, number: q.number, sectionId: `sec-${sIdx}`,
-      text: q.text, options: q.options, explanation: q.explanation, correctIndex: q.correct,
+      questionId: q.id, text: q.text, options: q.options, explanation: q.explanation, correctIndex: q.correct,
     }))
   );
   const answers = {}, correctAnswers = {};
@@ -227,7 +227,7 @@ export default function TestRunner({ testId, userId, testType = "pyq", candidate
   const handleProgress = async (payload) => {
     if (!attemptId) return;
     try {
-      await savePauseState({ attemptId, payload, totalQuestions: questions.length });
+      await savePauseState({ attemptId, payload, totalQuestions: questions.length, light: true });
     } catch (err) {
       // ignore — try again at the next interval
     }
@@ -239,7 +239,7 @@ export default function TestRunner({ testId, userId, testType = "pyq", candidate
     setStage("submitting");
     setSubmitError(null);
     try {
-      const scored = await submitTestAttempt({ attemptId, test, questions, payload });
+      const scored = await submitTestAttempt({ attemptId, test, questions, payload, language });
       setResult(scored);
       setStage("result");
       refreshGoal();
@@ -469,3 +469,4 @@ function btnStyle(bg, color) {
     fontSize: 13, fontWeight: 700, background: bg, color, fontFamily: "Outfit, sans-serif",
   };
 }
+
