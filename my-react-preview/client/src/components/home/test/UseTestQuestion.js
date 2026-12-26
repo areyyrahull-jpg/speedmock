@@ -69,6 +69,9 @@ const SAVED_STATE_LOADER_NAMES = ["resumeAttempt", "fetchPausedState", "getPause
 // what we already loaded for each attempt instead of asking twice.
 const savedStateCache = new Map();
 
+// subject id -> name, so the subjects table isn't re-queried every time a test opens
+const subjectNameCache = new Map();
+
 function unwrapSavedState(r) {
   if (!r) return null;
   if (typeof r === "string") {
@@ -107,20 +110,69 @@ export function useTestQuestions(testId, userId, testType = "pyq", language = "e
     setError(null);
 
     try {
-      // ── 1. Test metadata ──────────────────────────────────────
-      const { data: testRow, error: testErr } = await supabase
-        .from(cfg.table)
-        .select("id, exam_id, test_name, duration_minutes, total_questions, exams(exam_name)")
-        .eq("id", testId)
-        .single();
-      if (testErr) throw testErr;
+      const linkCols = cfg.perQMarks
+        ? "question_order, marks, negative_marking"
+        : "question_order";
+
+      // Fetch Hindi columns only when needed to save bandwidth
+      const hiCols = language === "hi"
+        ? ", question_text_hi, option_a_hi, option_b_hi, option_c_hi, option_d_hi, explanation_hi"
+        : "";
+
+      // ── 1-4. Test, sections, questions and the student's open attempt only need
+      //        testId / userId, so they are fetched AT THE SAME TIME. This used to be
+      //        5-6 sequential round trips, each waiting for the one before it.
+      const [testRes, secRes, qRes, attemptRes] = await Promise.all([
+        supabase
+          .from(cfg.table)
+          .select("id, exam_id, test_name, duration_minutes, total_questions, exams(exam_name)")
+          .eq("id", testId)
+          .single(),
+        cfg.sectionTable
+          ? supabase
+              .from(cfg.sectionTable)
+              .select("subject_id, section_order, subjects(subject_name)")
+              .eq(cfg.fk, testId)
+              .order("section_order", { ascending: true })
+          : Promise.resolve({ data: [], error: null }),
+        // answer key (correct_option) is NOT selected
+        supabase
+          .from(cfg.link)
+          .select(`
+            ${linkCols},
+            questions:question_id (
+              id, subject_id, question_text, image_url,
+              option_a, option_b, option_c, option_d${hiCols}
+            )
+          `)
+          .eq(cfg.fk, testId)
+          .order("question_order", { ascending: true }),
+        userId
+          ? supabase
+              .from("user_test_attempts")
+              .select("id, attempted_questions, completed_at, started_at")
+              .eq("user_id", userId)
+              .eq("test_id", testId)
+              .eq("test_type", ATTEMPT_TYPE[testType] || "PYQ")
+              .is("completed_at", null)          // in-progress = not yet completed
+              .order("started_at", { ascending: false })
+              .limit(1)
+              .maybeSingle()
+          : Promise.resolve({ data: null }),
+      ]);
+
+      if (testRes.error) throw testRes.error;
+      if (secRes.error) throw secRes.error;
+      if (qRes.error) throw qRes.error;
+
+      const testRow = testRes.data;
+      const secRows = secRes.data;
+      const qRows = qRes.data;
+      const attempt = attemptRes?.data || null;
 
       // Sectional timing applies to SSC CGL only (per real exam pattern —
-      // CHSL/other PYQ tests use a single overall timer). Adjust this
-      // check if you add an explicit column instead of matching on name.
-      // exams.exam_name is stored spelled out ("SSC Combined Graduate Level"),
-      // not as "CGL" — so matching on the exam's UUID directly is exact and
-      // won't silently break if the name text ever changes.
+      // CHSL/other PYQ tests use a single overall timer). Matching the exam's
+      // UUID is exact and won't silently break if the name text ever changes.
       const CGL_EXAM_UUID = "e529465e-8b5c-4246-b5a8-450776867dbb";
       const examName = testRow.exams?.exam_name || "";
       const sectional = testRow.exam_id === CGL_EXAM_UUID
@@ -133,56 +185,24 @@ export function useTestQuestions(testId, userId, testType = "pyq", language = "e
         ? (language === "hi" ? GD_ENGLISH_SUBJECT_ID : GD_HINDI_SUBJECT_ID)
         : null;
 
-      // ── 2. Sections ───────────────────────────────────────────
-      let sections = [];
-      if (cfg.sectionTable) {
-        const { data: secRows, error: secErr } = await supabase
-          .from(cfg.sectionTable)
-          .select("subject_id, section_order, subjects(subject_name)")
-          .eq(cfg.fk, testId)
-          .order("section_order", { ascending: true });
-        if (secErr) throw secErr;
-        sections = (secRows || []).map((s, i) => ({
-          id: s.subject_id,
-          name: s.subjects?.subject_name || "Section",
-          color: SECTION_PALETTE[i % SECTION_PALETTE.length],
-        }));
-
-        if (gdExcludeSubjectId) {
-          sections = sections.filter(s => s.id !== gdExcludeSubjectId);
-        }
+      // ── Sections ──────────────────────────────────────────────
+      let sections = (secRows || []).map((s, i) => ({
+        id: s.subject_id,
+        name: s.subjects?.subject_name || "Section",
+        color: SECTION_PALETTE[i % SECTION_PALETTE.length],
+      }));
+      if (gdExcludeSubjectId) {
+        sections = sections.filter(s => s.id !== gdExcludeSubjectId);
       }
 
-      // ── 3. Questions — answer key NOT selected ────────────────
-      const linkCols = cfg.perQMarks
-        ? "question_order, marks, negative_marking"
-        : "question_order";
-
-      // Fetch Hindi columns only when needed to save bandwidth
-      const hiCols = language === "hi"
-        ? ", question_text_hi, option_a_hi, option_b_hi, option_c_hi, option_d_hi, explanation_hi"
-        : "";
-
-      const { data: qRows, error: qErr } = await supabase
-        .from(cfg.link)
-        .select(`
-          ${linkCols},
-          questions:question_id (
-            id, subject_id, question_text, image_url,
-            option_a, option_b, option_c, option_d${hiCols}
-          )
-        `)
-        .eq(cfg.fk, testId)
-        .order("question_order", { ascending: true });
-      if (qErr) throw qErr;
-
+      // ── Questions ─────────────────────────────────────────────
       // Helper: pick Hindi if available, fall back to English
       const pick = (q, hiKey, enKey) =>
         (language === "hi" && q[hiKey]) ? q[hiKey] : q[enKey];
 
+      const LETTERS = ["A", "B", "C", "D"];
       const mappedQuestions = (qRows || []).map((row, i) => {
         const q = row.questions || {};
-        const LETTERS = ["A", "B", "C", "D"];
         const options = [
           pick(q, "option_a_hi", "option_a"),
           pick(q, "option_b_hi", "option_b"),
@@ -190,9 +210,7 @@ export function useTestQuestions(testId, userId, testType = "pyq", language = "e
           pick(q, "option_d_hi", "option_d"),
         ]
           // Tag with the real DB letter BEFORE filtering — if e.g. option_b
-          // is null, this keeps option_c correctly tagged "C" (not shifted
-          // down to fill "B"'s slot, which used to make submitted answers
-          // point at the wrong letter for any question with a gap).
+          // is null, this keeps option_c correctly tagged "C".
           .map((text, idx) => ({ text, letter: LETTERS[idx] }))
           .filter(o => o.text != null && o.text !== "");
         return {
@@ -205,15 +223,13 @@ export function useTestQuestions(testId, userId, testType = "pyq", language = "e
         };
       });
 
-      // SSC GD: drop every question belonging to the language-section
-      // subject the student did NOT choose. Reasoning/GA/Quant questions
-      // have a different subject_id entirely and are untouched.
-      let filteredQuestions = mappedQuestions;
-      if (gdExcludeSubjectId) {
-        filteredQuestions = mappedQuestions.filter(q => q.sectionId !== gdExcludeSubjectId);
-      }
+      // SSC GD: drop every question from the language section the student did NOT choose.
+      const filteredQuestions = gdExcludeSubjectId
+        ? mappedQuestions.filter(q => q.sectionId !== gdExcludeSubjectId)
+        : mappedQuestions;
 
       // Derive sections from question subjects when there's no section table
+      let derivedSections = false;
       if (sections.length === 0) {
         const seen = new Map();
         filteredQuestions.forEach(q => {
@@ -226,16 +242,22 @@ export function useTestQuestions(testId, userId, testType = "pyq", language = "e
           }
         });
         sections = Array.from(seen.values());
-        // backfill nicer section names
-        if (sections.length) {
-          const { data: subjRows } = await supabase
-            .from("subjects")
-            .select("id, subject_name")
-            .in("id", sections.map(s => s.id));
-          const nameById = {};
-          (subjRows || []).forEach(s => { nameById[s.id] = s.subject_name; });
-          sections = sections.map(s => ({ ...s, name: nameById[s.id] || s.name }));
-        }
+        derivedSections = sections.length > 0;
+      }
+
+      // ── Subject names (only when derived, cached) + saved progress — in parallel ──
+      const missingIds = derivedSections
+        ? sections.map(s => s.id).filter(id => !subjectNameCache.has(id))
+        : [];
+      const [subjRes, savedState] = await Promise.all([
+        missingIds.length
+          ? supabase.from("subjects").select("id, subject_name").in("id", missingIds)
+          : Promise.resolve({ data: null }),
+        attempt ? loadSavedState(attempt.id) : Promise.resolve(null),
+      ]);
+      (subjRes?.data || []).forEach(s => subjectNameCache.set(s.id, s.subject_name));
+      if (derivedSections) {
+        sections = sections.map(s => ({ ...s, name: subjectNameCache.get(s.id) || s.name }));
       }
 
       const first = qRows?.[0];
@@ -251,31 +273,7 @@ export function useTestQuestions(testId, userId, testType = "pyq", language = "e
         sectional, // true → TestScreen enforces per-section time limits (SSC CGL)
       });
       setQuestions(filteredQuestions);
-
-      // ── 4. Resume — most recent in-progress attempt ───────────
-      if (userId) {
-        const { data: attempt } = await supabase
-          .from("user_test_attempts")
-          .select("id, attempted_questions, completed_at, started_at")
-          .eq("user_id", userId)
-          .eq("test_id", testId)
-          .eq("test_type", ATTEMPT_TYPE[testType] || "PYQ")
-          .is("completed_at", null)          // in-progress = not yet completed
-          .order("started_at", { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (attempt) {
-          // Bring the saved snapshot (answers, timer, position) back from
-          // the server so TestRunner can pass it to TestScreen as resumeState.
-          const saved_state = await loadSavedState(attempt.id);
-          setExisting({ ...attempt, saved_state });
-        } else {
-          setExisting(null);
-        }
-      } else {
-        setExisting(null);
-      }
+      setExisting(attempt ? { ...attempt, saved_state: savedState } : null);
     } catch (err) {
 
       setError(err.message);
@@ -334,7 +332,12 @@ export async function createAttempt({
  * (previously a failed Supabase update threw first and the snapshot was
  * never saved at all).
  */
-export async function savePauseState({ attemptId, payload, totalQuestions }) {
+export async function savePauseState({ attemptId, payload, totalQuestions, light = false }) {
+  // light = the silent background auto-save (every ~30s while a test runs).
+  // It writes to Redis only. Skipping the Postgres update here means a running
+  // test puts zero load on the database, however many students are testing.
+  if (light) return pauseAttempt(attemptId, payload);
+
   const answeredCount = Object.values(payload?.answers || {}).filter(v => v != null).length;
 
   const [, redisRes] = await Promise.allSettled([
@@ -357,7 +360,7 @@ export async function savePauseState({ attemptId, payload, totalQuestions }) {
  * scoring. The supabase.rpc("submit_test_attempt") RPC doesn't exist.
  * Converts answers from option INDEX → option LETTER before sending.
  */
-export async function submitTestAttempt({ attemptId, test, questions, payload }) {
+export async function submitTestAttempt({ attemptId, test, questions, payload, language = "en" }) {
   // Convert option index -> the option's real DB letter (A/B/C/D) for the
   // backend. Looked up per-question via `questions[].options[idx].letter`
   // rather than a flat OPTION_LETTERS[idx] map, because a question with a
@@ -377,6 +380,7 @@ export async function submitTestAttempt({ attemptId, test, questions, payload })
     timePerQ:       payload?.timePerQ || {},
     timeTakenSecs:  payload?.timeTakenSecs || 0,
     autoSubmitted:  payload?.autoSubmitted || false,
+    language,       // SSC GD: tells the backend which language section was taken
   });
 
   // colour sections from the running test's section list
