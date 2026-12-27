@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useCallback, useRef, memo } from "react";
 import { useNavigate } from "react-router-dom";
 import { supabase } from "../../../services/supabaseClient";
 import { useAuth } from "../../../context/AuthContext";
+import { useExam } from "../../../context/ExamContext"; // same context the dashboard navbar sets
 import "./../../../styles/themetoggle.css";
 import "./bookmarks.css";
 
@@ -43,6 +44,35 @@ const PqThemeToggle = memo(function PqThemeToggle({ theme, setTheme }) {
   );
 });
 
+/* ─── exam scoping ─── */
+// Same exam codes / UUIDs as UseTestList.js (ExamContext stores the short code).
+const EXAM_UUIDS = {
+  cgl:    "e529465e-8b5c-4246-b5a8-450776867dbb",
+  chsl:   "6ccd898f-7cbc-4292-abd0-47a4a6c2b7d0",
+  cpo:    "545ba185-42d0-4295-895e-91931e198c6a",
+  mts:    "977e9c47-04f1-4f9d-b453-619b13a286c1",
+  gd:     "ad11c111-d4dd-4e43-973b-bc12f53fc6e1",
+  ntpc:   "4c7c3f8b-471e-4df8-951c-6ea04c16efac",
+  groupd: "03a2b7f0-e6c0-497d-b299-0c71666a53d4",
+  alp:    "281117c7-4878-4a98-8746-54931b11c6bc",
+  je:     "b336a62d-223f-44fd-b388-190d97d206ba",
+};
+const EXAM_NAMES = {
+  cgl: "SSC CGL", chsl: "SSC CHSL", cpo: "SSC CPO", mts: "SSC MTS", gd: "SSC GD",
+  ntpc: "RRB NTPC", groupd: "RRB Group D", alp: "RRB ALP", je: "SSC JE",
+};
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function resolveExam(sel) {
+  if (!sel) return { uuid: null, name: "" };
+  const v = String(sel);
+  if (UUID_RE.test(v)) {
+    const code = Object.keys(EXAM_UUIDS).find((k) => EXAM_UUIDS[k] === v.toLowerCase());
+    return { uuid: v.toLowerCase(), name: EXAM_NAMES[code] || "" };
+  }
+  const code = v.toLowerCase();
+  return { uuid: EXAM_UUIDS[code] || null, name: EXAM_NAMES[code] || v };
+}
+
 /* ─── data ─── */
 const SOURCE = { PRACTICE: "practice", PYQ: "pyq", OTHER: "other" };
 const SOURCE_LABEL = { practice: "Practice Bank", pyq: "PYQ", other: "Saved Question" };
@@ -51,7 +81,7 @@ const FILTER_LABEL = { all: "All", practice: "Practice Bank", pyq: "PYQ", other:
 const SELECT = `
   id, created_at,
   questions:question_id(
-    id, question_text, subject_id, difficulty, explanation,
+    id, question_text, subject_id, exam_id, difficulty, explanation,
     option_a, option_b, option_c, option_d, correct_option,
     marks, is_pyq, pyq_year,
     subjects:subject_id( subject_name, subject_code ),
@@ -67,6 +97,7 @@ function normalizeStructured(b) {
     bookmarkTable: "user_bookmarks",
     source: q.is_pyq ? SOURCE.PYQ : SOURCE.PRACTICE,
     pyq_year: q.pyq_year || null,
+    exam_id: q.exam_id ? String(q.exam_id).toLowerCase() : null,
     subject_id: q.subject_id || "other",
     subject: q.subjects?.subject_name || "General",
     topic: q.topics?.topic_name || "General",
@@ -86,6 +117,7 @@ function normalizeLegacy(r) {
     bookmarkTable: "bookmarks",
     source: SOURCE.OTHER,
     pyq_year: null,
+    exam_id: null, // legacy rows carry no exam
     subject_id: "other",
     subject: r.topic || "Other Saved Questions",
     topic: r.topic || "General",
@@ -243,6 +275,8 @@ export default function BookmarkPage() {
   const { isAuthenticated, user } = useAuth();
   const userId = user?.id;
   const [theme, setTheme] = usePqTheme();
+  const { selectedExam } = useExam();
+  const { uuid: examUuid, name: examName } = useMemo(() => resolveExam(selectedExam), [selectedExam]);
 
   const [allQuestions, setAllQuestions] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -302,15 +336,22 @@ export default function BookmarkPage() {
   }, [userId, flash]);
 
   /* ── derived ── */
+  // Only bookmarks that belong to the exam selected on the dashboard.
+  // (If the exam can't be resolved we don't filter, rather than hide everything.)
+  const examQuestions = useMemo(
+    () => (examUuid ? allQuestions.filter((q) => q.exam_id === examUuid) : allQuestions),
+    [allQuestions, examUuid]
+  );
+
   const counts = useMemo(() => {
-    const c = { all: allQuestions.length, practice: 0, pyq: 0, other: 0 };
-    for (const q of allQuestions) c[q.source] += 1;
+    const c = { all: examQuestions.length, practice: 0, pyq: 0, other: 0 };
+    for (const q of examQuestions) c[q.source] += 1;
     return c;
-  }, [allQuestions]);
+  }, [examQuestions]);
 
   const subjects = useMemo(() => {
     const groups = new Map();
-    for (const q of allQuestions) {
+    for (const q of examQuestions) {
       if (filter !== "all" && q.source !== filter) continue;
       let g = groups.get(q.subject_id);
       if (!g) { g = { id: q.subject_id, name: q.subject, questions: [], easy: 0, medium: 0, hard: 0 }; groups.set(q.subject_id, g); }
@@ -318,7 +359,7 @@ export default function BookmarkPage() {
       if (q.difficulty === "easy" || q.difficulty === "medium" || q.difficulty === "hard") g[q.difficulty] += 1;
     }
     return [...groups.values()].sort((a, b) => b.questions.length - a.questions.length);
-  }, [allQuestions, filter]);
+  }, [examQuestions, filter]);
 
   const viewerList = useMemo(() => {
     if (!viewerKey) return null;
@@ -364,10 +405,14 @@ export default function BookmarkPage() {
     </div>
   );
 
-  if (allQuestions.length === 0) return shell(
+  if (examQuestions.length === 0) return shell(
     <div className="bp-state">
-      <h2 className="bp-state-title">No bookmarks yet</h2>
-      <p className="bp-state-body">Bookmark questions while practicing or reviewing PYQs to build a personal revision list here.</p>
+      <h2 className="bp-state-title">{examName ? `No ${examName} bookmarks yet` : "No bookmarks yet"}</h2>
+      <p className="bp-state-body">
+        {examName
+          ? `Bookmark ${examName} questions while practicing or reviewing PYQs to build a revision list here. Bookmarks from other exams show up when you switch exams on the dashboard.`
+          : "Bookmark questions while practicing or reviewing PYQs to build a personal revision list here."}
+      </p>
       <button className="bp-btn-primary" onClick={() => navigate("/practice")}>Start Practicing</button>
     </div>
   );
@@ -385,7 +430,7 @@ export default function BookmarkPage() {
         <header className="bp-hero">
           <p className="bp-eyebrow">Revision List</p>
           <h1 className="bp-title">Bookmarks</h1>
-          <p className="bp-subtitle">{counts.all} question{counts.all !== 1 ? "s" : ""} saved for review</p>
+          <p className="bp-subtitle">{examName ? `${examName} · ` : ""}{counts.all} question{counts.all !== 1 ? "s" : ""} saved for review</p>
 
           <div className="bp-stats">
             <div className="bp-stat">
