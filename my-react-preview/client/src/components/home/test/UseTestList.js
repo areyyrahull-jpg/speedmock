@@ -47,7 +47,37 @@ export function examDisplayName(examIdOrCode) {
 
 // Exams whose PYQ papers come in Tier 1 / Tier 2 flavors — used to decide
 // whether the tier toggle should render at all (pyqpapers.jsx checks this).
-export const TIERED_EXAMS = ["cgl", "chsl"];
+export const TIERED_EXAMS = ["cgl", "chsl", "ntpc"];
+
+// Stored value is always TIER_1 / TIER_2. NTPC shows them as Undergraduate / Graduate.
+const TIER_NAMES = {
+  ntpc:    { TIER_1: "Undergraduate", TIER_2: "Graduate" },
+  default: { TIER_1: "Tier 1",        TIER_2: "Tier 2" },
+};
+
+// Accepts a short code ("ntpc") or an exam UUID.
+function examCode(examIdOrCode) {
+  if (!examIdOrCode) return "";
+  const v = String(examIdOrCode).toLowerCase();
+  if (EXAM_UUID_MAP[v]) return v;
+  return Object.keys(EXAM_UUID_MAP).find(k => EXAM_UUID_MAP[k] === v) || v;
+}
+
+export const isTieredExam = (examIdOrCode) => TIERED_EXAMS.includes(examCode(examIdOrCode));
+
+export function tierLabel(examIdOrCode, tier) {
+  const names = TIER_NAMES[examCode(examIdOrCode)] || TIER_NAMES.default;
+  return names[tier] || "";
+}
+
+// [{ value, label }] for a switch; value null = show everything.
+export function tierOptions(examIdOrCode, includeAll = true) {
+  const opts = ["TIER_1", "TIER_2"].map(v => ({ value: v, label: tierLabel(examIdOrCode, v) }));
+  return includeAll ? [{ value: null, label: "All" }, ...opts] : opts;
+}
+
+// untagged (null) tests/questions apply to both levels
+const tierFilter = (tier) => `tier.is.null,tier.eq.${tier}`;
 
 export const SECTION_PALETTE = [
   "#d946ef", "#0ea5e9", "#f59e0b",
@@ -129,7 +159,7 @@ async function fetchPyqTests(examId, userId, tier) {
     .eq("exam_id", examUuid)
     .eq("is_active", true);
 
-  if (tier) query = query.eq("tier", tier);
+  if (tier) query = query.or(tierFilter(tier));
 
   const { data: catalog, error: catErr } = await query
     .order("test_date", { ascending: false, nullsFirst: false })
@@ -172,16 +202,19 @@ async function fetchPyqTests(examId, userId, tier) {
 /* ────────────────────────────────────────────────────────
    SUBJECT-WISE CATALOG
 ──────────────────────────────────────────────────────── */
-async function fetchSubjectTests(examId, userId) {
+async function fetchSubjectTests(examId, userId, tier) {
   const examUuid = await resolveExamId(examId);
   if (!examUuid) return [];
 
-  const { data: catalog, error } = await supabase
+  // the tier column is only requested when filtering, so this works before the column exists
+  let query = supabase
     .from("subject_wise_tests")
-    .select("id, test_name, test_number, total_questions, duration_minutes, display_order, is_active, subject_id, generated_by_user_id, created_at, subjects(subject_name)")
+    .select("id, test_name, test_number, total_questions, duration_minutes, display_order, is_active, subject_id, generated_by_user_id, created_at, subjects(subject_name)" + (tier ? ", tier" : ""))
     .eq("exam_id", examUuid)
     .eq("is_active", true)
-    .or(`generated_by_user_id.is.null${userId ? `,generated_by_user_id.eq.${userId}` : ""}`)
+    .or(`generated_by_user_id.is.null${userId ? `,generated_by_user_id.eq.${userId}` : ""}`);
+  if (tier) query = query.or(tierFilter(tier));
+  const { data: catalog, error } = await query
     .order("created_at", { ascending: false })
     .order("display_order", { ascending: true });
   if (error) throw error;
@@ -209,7 +242,7 @@ async function fetchSubjectTests(examId, userId) {
  * @param {string} examId    short id, exam_code, or UUID
  * @param {string} testType  "pyq" | "subject"
  * @param {string} userId
- * @param {string} [tier]    "TIER_1" | "TIER_2" — pyq only, optional
+ * @param {string} [tier]    "TIER_1" | "TIER_2" — pyq / subject, optional (untagged tests show in both)
  */
 export function useTestsList(examId, testType, userId, tier) {
   const [tests, setTests]     = useState([]);
@@ -225,7 +258,7 @@ export function useTestsList(examId, testType, userId, tier) {
       if (testType === "pyq") {
         setTests(await fetchPyqTests(examId, userId, tier));
       } else if (testType === "subject") {
-        setTests(await fetchSubjectTests(examId, userId));
+        setTests(await fetchSubjectTests(examId, userId, tier));
       } else {
         console.warn(`useTestsList: unsupported testType "${testType}"`);
         setTests([]);
