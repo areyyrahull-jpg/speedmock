@@ -642,7 +642,8 @@ export default function EnglishLessonCourse({ onBack, isSubscribed = false, them
                 const open = tierUnlocked(t.id);
                 return (
                   <button key={t.id} className={`lc-tier${t.id === activeTier ? " on" : ""}${open ? "" : " locked"}`}
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.currentTarget.scrollIntoView?.({ inline: "center", block: "nearest", behavior: "smooth" });
                       if (!open) return flash("Complete every Beginner lesson to unlock Intermediate and Advanced.");
                       setActiveTier(t.id); setActiveModuleId(pickModule(t.id));
                     }}>
@@ -815,8 +816,9 @@ const CSS = `
   .lc-wrap{padding:14px 14px calc(56px + env(safe-area-inset-bottom))}
   .lc-play-top{padding:8px 14px}
   .lc-crumb{display:none}
-  .lc-tiers{gap:6px}
-  .lc-tier{padding:10px}
+  .lc-tiers{display:flex;gap:8px;overflow-x:auto;margin:0 -14px 16px;padding:0 14px 4px;scrollbar-width:none;scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch}
+  .lc-tiers::-webkit-scrollbar{display:none}
+  .lc-tier{flex:0 0 auto;min-width:148px;padding:11px 14px;scroll-snap-align:start}
   .lc-tier-blurb{display:none}
   .lc-lessons{grid-template-columns:1fr;padding:0 12px 12px}
   .lc-lhead{padding:14px;flex-direction:column;align-items:flex-start}
