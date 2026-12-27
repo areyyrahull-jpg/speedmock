@@ -14,9 +14,9 @@ import HindiTypingTips from "./hinditypingtips";
 ════════════════════════════════════════════════════════════════ */
 
 const TABS = [
-  { id: "lessons", label: "Lesson Course",  icon: "📚" },
-  { id: "timed",   label: "Timed Practice", icon: "⏱️" },
-  { id: "tips",    label: "Finger Tips",    icon: "⌨️" },
+  { id: "lessons", label: "Lesson Course",  short: "Lessons", icon: "📚" },
+  { id: "timed",   label: "Timed Practice", short: "Timed",   icon: "⏱️" },
+  { id: "tips",    label: "Finger Tips",    short: "Tips",    icon: "⌨️" },
 ];
 
 const CSS = `
@@ -28,11 +28,14 @@ const CSS = `
 .tph-tab{display:flex;align-items:center;gap:7px;min-height:40px;padding:0 16px;border-radius:10px;border:0;background:transparent;color:var(--g4);font-size:.82rem;font-weight:700;white-space:nowrap;transition:background .15s,color .15s}
 .tph-tab.on{background:color-mix(in srgb,var(--acb) 14%,transparent);color:var(--acb);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--acb) 40%,transparent)}
 .tph-exit{margin-left:auto;flex-shrink:0}
+.tph-short{display:none}
 @media (hover:hover){.tph-tab:not(.on):hover{color:var(--w)}}
 @media (max-width:560px){
   .tph-bar{padding:0 10px;gap:8px}
   .tph-tabs{flex:1}
-  .tph-tab{flex:1;justify-content:center;padding:0 10px;font-size:.76rem}
+  .tph-tab{flex:1;justify-content:center;padding:0 8px;font-size:.78rem}
+  .tph-full{display:none}
+  .tph-short{display:inline}
   .tph-exit{display:none}
 }
 `;
@@ -56,7 +59,7 @@ export default function HindiPracticeHub({ isSubscribed = false }) {
           {TABS.map((t) => (
             <button key={t.id} role="tab" aria-selected={tab === t.id}
               className={`tph-tab${tab === t.id ? " on" : ""}`} onClick={() => setTab(t.id)}>
-              <span aria-hidden>{t.icon}</span><span>{t.label}</span>
+              <span aria-hidden>{t.icon}</span><span className="tph-full">{t.label}</span><span className="tph-short">{t.short}</span>
             </button>
           ))}
         </div>
