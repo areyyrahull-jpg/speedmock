@@ -117,7 +117,8 @@ export default function AdminTests({ onViewQuestions }) {
       const { ok, data } = await apiFetch(`/api/admin/tests?${params}`);
       if (!ok || !data.success) throw new Error(data.message);
       setTests(data.tests || []);
-    } catch (err) { show(err.message || "Failed to load tests", "error"); }
+      return data.tests || [];
+    } catch (err) { show(err.message || "Failed to load tests", "error"); return null; }
     finally { setLoading(false); }
   }, [examFilter, typeFilter, search, show]);
 
@@ -165,9 +166,16 @@ export default function AdminTests({ onViewQuestions }) {
         : await apiFetch("/api/admin/tests", { method:"POST", body:JSON.stringify(body) });
 
       if (!ok || !data.success) throw new Error(data.message || "Failed to save test");
-      show(editing ? "Test updated" : "Test created", "success");
       setModalOpen(false);
-      fetchTests();
+      const list = await fetchTests();
+      // Confirm the server really stored the tier (a missing DB column / API whitelist silently drops it)
+      const want = formTiered ? normalizeTier(form.tier) : "";
+      const saved = editing && list ? list.find(x => x.id === editing.id && x._type === editing._type) : null;
+      if (saved && normalizeTier(saved.tier) !== want) {
+        show("Saved, but the server did NOT store the tier — the tests API/table needs a `tier` column (see setup notes).", "error");
+      } else {
+        show(editing ? "Test updated" : "Test created", "success");
+      }
     } catch (err) { setFormError(err.message); }
     finally { setSaving(false); }
   };
@@ -184,7 +192,8 @@ export default function AdminTests({ onViewQuestions }) {
     finally { setDeleting(false); }
   };
 
-  const formTiered = isTieredExam(exams, form.examId);
+  // Shown for CGL/CHSL, and ALWAYS when editing an existing test so a tier can be set on any deployed test.
+  const formTiered = !!editing || isTieredExam(exams, form.examId);
   const visibleTests = tierFilter ? tests.filter(t => normalizeTier(t.tier) === tierFilter) : tests;
 
   const typeLabel = (type) => TEST_TYPES.find(t=>t.id===type)?.label || type;
