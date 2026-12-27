@@ -88,7 +88,8 @@ async function fetchAll(build) {
  */
 const tierOrFilter = (tier) => {
   const n = String(tier).replace(/\D/g, "");
-  const names = [`TIER_${n}`, `Tier-${n}`, `Tier_${n}`, `Tier ${n}`, `TIER-${n}`, `tier_${n}`, n];
+  const level = n === "1" ? ["UNDERGRADUATE", "Undergraduate"] : ["GRADUATE", "Graduate"]; // RRB NTPC wording
+  const names = [`TIER_${n}`, `Tier-${n}`, `Tier_${n}`, `Tier ${n}`, `TIER-${n}`, `tier_${n}`, n, ...level];
   return `tier.is.null,tier.in.(${names.map((x) => `"${x}"`).join(",")})`;
 };
 
