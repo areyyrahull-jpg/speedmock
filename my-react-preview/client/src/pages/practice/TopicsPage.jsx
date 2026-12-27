@@ -8,6 +8,12 @@ import "./practice.css";
 // Exams that have a Tier 1 / Tier 2 structure. Others (MTS, GD, ALP, JE, etc.)
 // have a single tier, so we skip the toggle for them entirely.
 const TIERED_EXAMS = new Set(["cgl", "chsl", "ntpc"]);
+// RRB NTPC is split by qualification level instead of Tier 1 / Tier 2.
+// Undergraduate = tier "1", Graduate = tier "2" (same values the backend stores).
+const TIER_LABELS = {
+  ntpc:    { "1": "Undergraduate", "2": "Graduate" },
+  default: { "1": "Tier 1",        "2": "Tier 2" },
+};
 
 export default function TopicsPage() {
   const { examId, subjectCode } = useParams();
@@ -15,6 +21,7 @@ export default function TopicsPage() {
   const [theme, setTheme] = usePqTheme();
   const [tier, setTier] = useState("1"); // "1" | "2"
   const hasTiers = TIERED_EXAMS.has(String(examId).toLowerCase());
+  const tierNames = TIER_LABELS[String(examId).toLowerCase()] || TIER_LABELS.default;
   const { subject, topics, loading, error } = useTopics(examId, subjectCode, hasTiers ? tier : null);
 
   const { totalQ, totalAttempted } = useMemo(
@@ -53,7 +60,7 @@ export default function TopicsPage() {
               <h1 className="pq-h1">Work through it, topic by topic.</h1>
             </div>
             {hasTiers && (
-              <div className="pq-tier-toggle" role="tablist" aria-label="Select tier">
+              <div className="pq-tier-toggle" role="tablist" aria-label={tierNames === TIER_LABELS.ntpc ? "Select level" : "Select tier"}>
                 {["1", "2"].map((t) => (
                   <button
                     key={t}
@@ -63,7 +70,7 @@ export default function TopicsPage() {
                     className={`pq-tier-btn${tier === t ? " active" : ""}`}
                     onClick={() => setTier(t)}
                   >
-                    Tier {t}
+                    {tierNames[t]}
                   </button>
                 ))}
               </div>
