@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useMemo, useCallback, memo } from "react";
 import { RotateCcw, Clock, Calendar, Layers, BookOpen, FileStack, History, Loader2, AlertTriangle, LogIn } from "lucide-react";
-import { fetchTestHistory, fetchAttemptDetail, reattemptTest, submitAttempt, pauseAttempt } from "../../../services/testApi";
+import { fetchTestHistory, fetchAttemptDetail } from "../../../services/testApi";
 import { useAuth } from "../../../context/AuthContext";
 import { useExam } from "../../../context/ExamContext";
 import TestScreen from "./TestScreen";
+import { resolveExamId } from "./UseTestList";
 import { useTheme } from "../../../context/ThemeContext";
 import { useNavigate } from "react-router-dom";
 
@@ -26,15 +27,31 @@ const EXAMS = {
   groupd: { name: "Group D",  icon: "📦" },
 };
 
-const norm = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+// where each kind of test is taken (TestRunner routes, e.g. /test/pyq/<testId>)
+const TEST_ROUTE = { PYQ: "pyq", SUBJECT_WISE: "subject", TOPIC_WISE: "topic", FULL: "full" };
 
-/** Does this attempt belong to the selected exam? Uses the exam field from the API,
- *  and falls back to the exam name in the title (e.g. "SSC CGL Full Mock #12"). */
-function matchesExam(t, examId) {
+const norm = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Does this attempt belong to the selected exam?
+ *
+ *  BUG THAT HID EVERY TEST: the backend sends `examId` as the exam's database UUID
+ *  (e.g. "e529465e-8b5c-…"), but this used to compare it with the short dashboard code
+ *  ("cgl") or the display name ("SSC CGL"). A UUID never equals either, so every single
+ *  attempt was filtered out and the list was always empty.
+ *
+ *  Now the selected exam's code is translated to its UUID (resolveExamId) and compared
+ *  with that. If the UUID can't be worked out, the attempt is shown rather than hidden —
+ *  a student should never lose sight of their own tests because of a lookup problem. */
+function matchesExam(t, examId, examUuid) {
   const exam = EXAMS[examId];
   if (!exam) return true;
   const raw = t.examId ?? t.exam_id ?? t.exam?.id ?? t.exam?.name ?? t.exam;
   if (raw && typeof raw === "string") {
+    if (UUID_RE.test(raw)) {
+      if (!examUuid) return true;
+      return raw.toLowerCase() === String(examUuid).toLowerCase();
+    }
     const n = norm(raw);
     return n === examId || n === norm(exam.name);
   }
@@ -355,6 +372,8 @@ function transformAttemptForReview(detail, title) {
   const questions=detail.sections.flatMap((sec,sIdx)=>
     sec.questions.map(q=>({
       id:`${sIdx}-${q.number}`,number:q.number,sectionId:`sec-${sIdx}`,
+      // the real question id — lets the student bookmark a question straight from the review screen
+      questionId:q.id,
       text:q.text,options:q.options,explanation:q.explanation,correctIndex:q.correct,
     }))
   );
@@ -391,6 +410,7 @@ export default function TestHistoryPage() {
   const { isAuthenticated, loading:authLoading } = useAuth();
   const { selectedExam } = useExam();
   const { theme } = useTheme();
+  const navigate = useNavigate();
   const isDark = theme === "dark";
   const C = useMemo(()=>getTokens(isDark),[isDark]);
   const vars = useMemo(()=>rootVars(C),[C]);
@@ -407,9 +427,25 @@ export default function TestHistoryPage() {
   const [reviewProps,setReviewProps]=useState(null);
   const [reviewLoading,setReviewLoading]=useState(false);
   const [reviewError,setReviewError]=useState(null);
-  const [reattemptData,setReattemptData]=useState(null);
+  const [reviewTarget,setReviewTarget]=useState(null);   // { attemptId, title }
+  const [reviewLang,setReviewLang]=useState("en");
   const [toast,setToast]=useState(null);
   const clearToast=useCallback(()=>setToast(null),[]);
+
+  // The selected exam's database UUID (the backend labels every attempt with it).
+  // undefined = still looking it up · null = couldn't be worked out
+  const [examUuid,setExamUuid]=useState(undefined);
+  useEffect(()=>{
+    let cancelled=false;
+    setExamUuid(undefined);
+    (async()=>{
+      try {
+        const id = await resolveExamId(selectedExam);
+        if(!cancelled) setExamUuid(id || null);
+      } catch { if(!cancelled) setExamUuid(null); }
+    })();
+    return ()=>{ cancelled=true; };
+  },[selectedExam]);
 
   useEffect(()=>{
     if(authLoading) return;
@@ -427,31 +463,44 @@ export default function TestHistoryPage() {
 
   // only the selected exam's attempts, each with a guaranteed title
   const examTests = useMemo(
-    ()=>tests.filter(t=>matchesExam(t,selectedExam)).map(t=>({...t,title:displayTitle(t,exam.name)})),
-    [tests,selectedExam,exam.name]
+    ()=>tests.filter(t=>matchesExam(t,selectedExam,examUuid)).map(t=>({...t,title:displayTitle(t,exam.name)})),
+    [tests,selectedExam,examUuid,exam.name]
   );
 
+  const loadReview = useCallback(async(target,lang)=>{
+    const detail = await fetchAttemptDetail(target.attemptId,lang);
+    setReviewProps(transformAttemptForReview(detail,target.title));
+  },[]);
+
   const handleReview=useCallback(async(test)=>{
+    const target={ attemptId:test.attemptId,title:test.title };
+    setReviewTarget(target); setReviewLang("en");
     setReviewLoading(true); setReviewError(null); setView("review");
     try {
-      const detail=test.sections?test:await fetchAttemptDetail(test.attemptId);
-      setReviewProps(transformAttemptForReview(detail,test.title));
+      if(test.sections) setReviewProps(transformAttemptForReview(test,test.title)); // demo data carries its own questions
+      else await loadReview(target,"en");
     } catch(e){ setReviewError(e.message); }
     finally{ setReviewLoading(false); }
-  },[]);
+  },[loadReview]);
 
-  const handleReattempt=useCallback(async(test)=>{
-    try {
-      const { attemptId }=await reattemptTest(test.testId,test.testType);
-      setReattemptData({ ...test,newAttemptId:attemptId });
-    } catch {
-      setToast(`Demo — connect the API to re-attempt "${test.title}".`);
-      setReattemptData({ ...test,newAttemptId:null });
-    }
-    setView("reattempt");
-  },[]);
+  // EN / हि switch inside the review screen (it used to do nothing here)
+  const handleReviewLang=useCallback(async(lang)=>{
+    setReviewLang(lang);
+    if(!reviewTarget||usingDemo) return;
+    try { await loadReview(reviewTarget,lang); }
+    catch { setToast("Couldn't switch language. Check your connection."); }
+  },[reviewTarget,usingDemo,loadReview]);
 
-  const handleBack=useCallback(()=>{ setView("history"); setReviewProps(null); setReattemptData(null); },[]);
+  // Re-attempt = open the real test runner for this test (instructions → timer → submit).
+  // It used to open an empty test screen: history rows don't carry their questions.
+  const handleReattempt=useCallback((test)=>{
+    if(usingDemo){ setToast("Demo data — connect the API to re-attempt tests."); return; }
+    const slug=TEST_ROUTE[test.testType];
+    if(!slug||!test.testId){ setToast("This test can't be re-attempted from here."); return; }
+    navigate(`/test/${slug}/${test.testId}`);
+  },[usingDemo,navigate]);
+
+  const handleBack=useCallback(()=>{ setView("history"); setReviewProps(null); setReviewTarget(null); },[]);
 
   const shell=(children)=>(
     <div className="th" style={vars}>
@@ -478,41 +527,17 @@ export default function TestHistoryPage() {
         test={reviewProps.test}
         reviewData={reviewProps.reviewData}
         mode="review"
+        language={reviewLang}
+        onLanguageChange={handleReviewLang}
         onBack={handleBack}
         candidate={{ name:"",id:reviewProps.test.testName||"" }}
       />
     );
   }
 
-  if(view==="reattempt"&&reattemptData) {
-    const sections=(reattemptData.sections||[]).map((sec,i)=>({
-      id:`sec-${i}`,name:sec.name,color:SECTION_COLORS[i%SECTION_COLORS.length],count:sec.total,
-    }));
-    const questions=(reattemptData.sections||[]).flatMap((sec,sIdx)=>
-      sec.questions.map(q=>({ id:`${sIdx}-${q.number}`,number:q.number,sectionId:`sec-${sIdx}`,text:q.text,options:q.options }))
-    );
-    return shell(
-      <TestScreen
-        test={{ testName:reattemptData.title,durationMins:60,sections,questions }}
-        mode="live"
-        onBack={handleBack}
-        onSubmit={async(payload)=>{
-          if(reattemptData.newAttemptId) {
-            await submitAttempt(reattemptData.newAttemptId,payload).catch(()=>{});
-          }
-          setToast("Attempt submitted! Returning to history…");
-          setTimeout(handleBack,1800);
-        }}
-        onPause={async(payload)=>{
-          if(reattemptData.newAttemptId) await pauseAttempt(reattemptData.newAttemptId,payload).catch(()=>{});
-        }}
-      />
-    );
-  }
-
   return shell(
     <HistoryView
-      tests={examTests} exam={exam} loading={loading} usingDemo={usingDemo} error={error}
+      tests={examTests} exam={exam} loading={loading||examUuid===undefined} usingDemo={usingDemo} error={error}
       onReview={handleReview} onReattempt={handleReattempt} C={C}
     />
   );
