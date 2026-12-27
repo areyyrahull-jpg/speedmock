@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { apiFetch } from "../../services/apiFetch";
 import { Toast, useToast } from "./AdminPanel";
-import { TierSelect, isTieredExam, normalizeTier, tierLabel } from "./adminTier";
+import { TierSelect, tierKind, normalizeTier, tierLabel } from "./adminTier";
 
 const SAMPLE_JSON = `[
   {
@@ -97,7 +97,8 @@ export default function AdminBulkUpload() {
     } catch(err) { setParseError(`Parse error: ${err.message}`); }
   };
 
-  const tiered = isTieredExam(exams, examId);
+  const kind = tierKind(exams, examId);
+  const tiered = !!kind;
   // Row-level tier wins; otherwise the dropdown applies. Non-tiered exams never get a tier.
   const effectiveTier = (q) => tiered ? (normalizeTier(q.tier) || normalizeTier(tier)) : "";
 
@@ -157,9 +158,8 @@ export default function AdminBulkUpload() {
       </div>
 
       {tiered && (
-        <TierSelect value={tier} onChange={setTier}
-          label="Tier (SSC CGL / CHSL) — applies to every row"
-          hint="A row that has its own “tier” in the JSON keeps it. Choose Tier 1 or Tier 2 to upload a whole paper tier-wise."
+        <TierSelect value={tier} onChange={setTier} kind={kind} suffix=" — applies to every row"
+          hint="A row that has its own “tier” in the JSON keeps it (TIER_1 / TIER_2, or Undergraduate / Graduate for NTPC)."
           style={{marginBottom:12,maxWidth:300}}/>
       )}
 
@@ -221,7 +221,7 @@ export default function AdminBulkUpload() {
                     <td className="adm-mono">{q._opts?.length ?? (q.options?.length ?? 0)}</td>
                     <td>{Number.isInteger(q.correctAnswer) ? ["A","B","C","D"][q.correctAnswer]??q.correctAnswer : "—"}</td>
                     <td>{q.difficulty||"MEDIUM"}</td>
-                    <td>{tierLabel(effectiveTier(q)) || <span style={{color:"var(--m)"}}>—</span>}</td>
+                    <td>{tierLabel(effectiveTier(q), kind) || <span style={{color:"var(--m)"}}>—</span>}</td>
                     <td>{q._errors.length===0
                       ? <span className="adm-badge green">✓ Valid</span>
                       : <span style={{fontSize:10.5,color:"var(--red)"}}>{q._errors.join(", ")}</span>}</td>
