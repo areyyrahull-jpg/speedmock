@@ -14,14 +14,15 @@ import { THEME_CSS, useThemeState, Stars } from "./typingShared";
 const STORAGE_KEY = "speedmock_typing_progress_en";
 const LEVELS = 7;
 const LEVEL_SPECS = [
-  { name: "Warm-up",     hint: "Single keys, repeated",         wpm: 6,  guide: "full" },
-  { name: "Key pairs",   hint: "Two-key combinations",          wpm: 8,  guide: "full" },
-  { name: "Short words", hint: "Words up to 4 letters",         wpm: 12, guide: "full" },
-  { name: "Word flow",   hint: "Mixed words, keyboard only",    wpm: 16, guide: "keys" },
-  { name: "Phrases",     hint: "Longer lines, keyboard only",   wpm: 20, guide: "keys" },
-  { name: "Full drill",  hint: "The whole lesson, guide off",   wpm: 24, guide: "off" },
-  { name: "Mastery",     hint: "Extended text, strict goals",   wpm: 28, guide: "off" },
+  { name: "Warm-up",     hint: "Single keys, repeated",       wpm: 10, secs: 45, guide: "full" },
+  { name: "Key pairs",   hint: "Two-key combinations",        wpm: 12, secs: 45, guide: "full" },
+  { name: "Short words", hint: "Words up to 4 letters",       wpm: 15, secs: 45, guide: "full" },
+  { name: "Word flow",   hint: "Mixed words, keyboard only",  wpm: 18, secs: 45, guide: "keys" },
+  { name: "Phrases",     hint: "Longer lines, keyboard only", wpm: 20, secs: 50, guide: "keys" },
+  { name: "Full drill",  hint: "The whole lesson, guide off", wpm: 23, secs: 55, guide: "off" },
+  { name: "Mastery",     hint: "Extended text, strict goals", wpm: 26, secs: 60, guide: "off" },
 ];
+const MIN_CHARS = 20; // a level needs at least this many typed characters to count
 const TIER_SCALE = { beginner: 1, intermediate: 1.4, advanced: 1.8 };
 const BASE_TIER = TIERS[0].id;
 
@@ -32,7 +33,7 @@ function goalsFor(levelNo, tierId) {
   return { pass, two: { acc: Math.min(97, pass + 3), wpm: Math.ceil(wpm * 0.7) }, three: { acc: 98, wpm } };
 }
 function starsFor(res, g) {
-  if (res.accuracy < g.pass) return 0;
+  if ((res.attempted ?? MIN_CHARS) < MIN_CHARS || res.accuracy < g.pass) return 0;
   if (res.accuracy >= g.three.acc && res.wpm >= g.three.wpm) return 3;
   if (res.accuracy >= g.two.acc && res.wpm >= g.two.wpm) return 2;
   return 1;
@@ -63,20 +64,26 @@ function buildLevels(lesson) {
   const pool = [...new Set([...ks, ...chars.filter((c) => /[a-z]/.test(c))])];
   const short = words.filter((w) => w.length <= 4);
   const tok = ks.map((k) => k.repeat(3));
-  const pairs = Array.from({ length: 12 }, () => {
+  const pairOne = () => {
     const a = ks[Math.floor(r() * ks.length)], b = pool[Math.floor(r() * pool.length)];
     return r() < 0.5 ? a + b : b + a;
-  });
+  };
   const firstHalf = drills.slice(0, Math.max(1, Math.ceil(drills.length / 2))).join(" ");
-  return [
-    trimTo(shuffle([...tok, ...tok], r).join(" "), 60),
-    trimTo(pairs.join(" "), 90),
-    trimTo(fill(short.length >= 6 ? short : words, 12, r).join(" "), 100),
-    trimTo(fill(words, 16, r).join(" "), 130),
-    trimTo(firstHalf.length >= 40 ? firstHalf : `${firstHalf} ${fill(words, 10, r).join(" ")}`, 160),
-    trimTo(all, 220),
-    trimTo(`${fill(words, 22, r).join(" ")} ${all}`, 320),
+  const gens = [
+    () => shuffle([...tok, ...tok], r).join(" "),
+    () => Array.from({ length: 12 }, pairOne).join(" "),
+    () => fill(short.length >= 6 ? short : words, 12, r).join(" "),
+    () => fill(words, 16, r).join(" "),
+    (i) => (i === 0 && firstHalf.length >= 40 ? firstHalf : fill(words, 10, r).join(" ")),
+    (i) => (i === 0 ? all : fill(words, 16, r).join(" ")),
+    (i) => (i === 0 ? `${fill(words, 12, r).join(" ")} ${all}` : fill(words, 22, r).join(" ")),
   ];
+  return gens.map((g, idx) => {
+    const need = Math.ceil((LEVEL_SPECS[idx].secs / 60) * 80 * 5); // enough for an 80 WPM typist
+    let out = "", i = 0;
+    while (out.length < need && i < 80) out += (out ? " " : "") + g(i++);
+    return trimTo(out, need + 60);
+  });
 }
 
 /* progress: { [lessonId]: { levels: { [n]: { stars, best:{wpm,accuracy} } } } } */
@@ -195,17 +202,76 @@ const TypingGuide = memo(function TypingGuide({ nextChar, lessonKeys, mode }) {
   );
 });
 
-/* ═══ one level's typing engine ═══ */
+/* ═══ one level: a timed sprint. Timer starts on the first keystroke. ═══ */
 const WINDOW_WORDS = 14;
+const fmtTime = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
 
-function LevelRunner({ text, lessonKeys, guideMode, onComplete }) {
+function LevelRunner({ text, seconds, goals, lessonKeys, guideMode, onComplete }) {
   const [input, setInput] = useState("");
   const [focused, setFocused] = useState(false);
   const [guideOn, setGuideOn] = useState(guideMode !== "off");
+  const [running, setRunning] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+  const [hud, setHud] = useState({ attempted: 0, correct: 0, streak: 0, best: 0 });
+
   const ref = useRef(null);
-  const t0 = useRef(null);
+  const t0 = useRef(0);
+  const doneRef = useRef(false);
+  const inputRef = useRef("");
+  const firstRef = useRef([]);   // first attempt at each position: 1 right / 0 wrong
+  const hudRef = useRef({ attempted: 0, correct: 0, streak: 0, best: 0 });
 
   useEffect(() => { const id = setTimeout(() => ref.current?.focus(), 60); return () => clearTimeout(id); }, []);
+
+  const finish = useCallback((val, secs) => {
+    if (doneRef.current) return;
+    doneRef.current = true;
+    let net = 0;
+    for (let i = 0; i < val.length; i++) if (val[i] === text[i]) net++;
+    const h = hudRef.current;
+    onComplete({
+      wpm: Math.round(net / 5 / (Math.max(secs, 1) / 60)),
+      accuracy: h.attempted ? Math.round((h.correct / h.attempted) * 100) : 0,
+      attempted: h.attempted, mistakes: h.attempted - h.correct, bestStreak: h.best,
+    });
+  }, [text, onComplete]);
+
+  useEffect(() => {
+    if (!running) return undefined;
+    const id = setInterval(() => {
+      const e = (performance.now() - t0.current) / 1000;
+      if (e >= seconds) { clearInterval(id); finish(inputRef.current, seconds); }
+      else setElapsed(e);
+    }, 200);
+    return () => clearInterval(id);
+  }, [running, seconds, finish]);
+
+  const handleChange = (e) => {
+    const val = e.target.value;
+    if (doneRef.current || val.length > text.length) return;
+    const prev = inputRef.current;
+    if (val.length > prev.length) {
+      // Only the first attempt at a position counts. Backspace + retype never changes accuracy.
+      const h = hudRef.current, f = firstRef.current;
+      for (let i = prev.length; i < val.length; i++) {
+        if (f[i] !== undefined) continue;
+        const ok = val[i] === text[i];
+        f[i] = ok ? 1 : 0;
+        h.attempted++;
+        if (ok) { h.correct++; h.streak++; if (h.streak > h.best) h.best = h.streak; } else h.streak = 0;
+      }
+      setHud({ ...h });
+    }
+    inputRef.current = val;
+    setInput(val);
+    if (!t0.current && val.length > 0) { t0.current = performance.now(); setRunning(true); }
+    if (val.length === text.length) finish(val, Math.min(seconds, (performance.now() - t0.current) / 1000));
+  };
+
+  const caretToEnd = (e) => { const t = e.target, n = t.value.length; if (t.selectionStart !== n || t.selectionEnd !== n) t.setSelectionRange(n, n); };
+  const guardKeys = (e) => {
+    if (["ArrowLeft", "ArrowUp", "Home", "PageUp", "Delete"].includes(e.key) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a")) e.preventDefault();
+  };
 
   const tokens = useMemo(() => {
     const re = /\S+\s*/g, out = [];
@@ -219,37 +285,35 @@ function LevelRunner({ text, lessonKeys, guideMode, onComplete }) {
     return Math.max(0, tokens.length - 1);
   }, [tokens, input.length]);
 
-  const ok = useMemo(() => { let c = 0; for (let i = 0; i < input.length; i++) if (input[i] === text[i]) c++; return c; }, [input, text]);
+  const net = useMemo(() => { let c = 0; for (let i = 0; i < input.length; i++) if (input[i] === text[i]) c++; return c; }, [input, text]);
 
-  const handleChange = (e) => {
-    const val = e.target.value;
-    if (val.length > text.length) return;
-    if (val.length > 0 && !t0.current) t0.current = Date.now();
-    setInput(val);
-    if (val.length === text.length) {
-      let good = 0;
-      for (let i = 0; i < val.length; i++) if (val[i] === text[i]) good++;
-      const secs = Math.max((Date.now() - t0.current) / 1000, 1);
-      onComplete({ wpm: Math.round(good / 5 / (secs / 60)), accuracy: Math.round((good / val.length) * 100) });
-    }
-  };
-
+  const remaining = Math.max(0, Math.ceil(seconds - elapsed));
+  const liveAcc = hud.attempted ? Math.round((hud.correct / hud.attempted) * 100) : 100;
+  const liveWpm = running ? Math.round(net / 5 / (Math.max(elapsed, 4) / 60)) : 0;
+  const liveStars = running && elapsed >= 6 ? starsFor({ accuracy: liveAcc, wpm: liveWpm, attempted: hud.attempted }, goals) : 0;
+  const cheer = hud.streak >= 50 ? "🔥 Unstoppable!" : hud.streak >= 25 ? "⚡ On fire!" : hud.streak >= 10 ? "✨ Nice streak" : "";
   const nextChar = text[input.length] || "";
-  const pct = Math.round((input.length / text.length) * 100);
-  const liveAcc = input.length ? Math.round((ok / input.length) * 100) : 100;
+  const timeCls = running && remaining <= 10 ? " low" : "";
 
   return (
     <div>
       {guideMode !== "off" || guideOn ? (
         <TypingGuide nextChar={nextChar} lessonKeys={lessonKeys} mode={guideMode === "off" ? "keys" : guideMode} />
       ) : null}
-      <div className="lc-run-bar">
-        <div className="lc-bar"><div style={{ width: `${pct}%` }} /></div>
-        <span className="lc-live">{liveAcc}% acc</span>
-        {guideMode === "off" && (
-          <button className="lc-mini" onClick={() => setGuideOn((v) => !v)}>{guideOn ? "Hide guide" : "Show guide"}</button>
-        )}
+
+      <div className="lc-hud">
+        <div><b className={`lc-hud-time${timeCls}`}>{fmtTime(remaining)}</b><span>{running ? "time left" : "start typing"}</span></div>
+        <div><b style={{ color: "var(--acb)" }}>{liveWpm}</b><span>WPM</span></div>
+        <div><b style={{ color: "var(--ok)" }}>{liveAcc}%</b><span>Accuracy</span></div>
+        <div><b>{hud.streak}</b><span>Streak</span></div>
       </div>
+      <div className="lc-run-bar">
+        <div className="lc-bar"><div style={{ width: `${Math.min(100, (elapsed / seconds) * 100)}%`, transition: "width .2s linear" }} /></div>
+        <Stars count={liveStars} size="1.15rem" />
+        {guideMode === "off" && <button className="lc-mini" onClick={() => setGuideOn((v) => !v)}>{guideOn ? "Hide guide" : "Show guide"}</button>}
+      </div>
+      <div className="lc-cheer" aria-live="polite">{cheer}</div>
+
       <div className={`lc-text-box${focused ? " focus" : ""}`}>
         <div className="lc-text">
           {tokens.slice(curIdx, curIdx + WINDOW_WORDS).map((tok) => (
@@ -266,9 +330,11 @@ function LevelRunner({ text, lessonKeys, guideMode, onComplete }) {
         </div>
         {!focused && <div className="tp-focus-hint">Click or tap here to type</div>}
         <textarea ref={ref} className="tp-hidden-input" value={input} onChange={handleChange}
-          onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onPaste={(e) => e.preventDefault()}
+          onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+          onPaste={(e) => e.preventDefault()} onKeyDown={guardKeys} onKeyUp={caretToEnd} onClick={caretToEnd} onSelect={caretToEnd}
           spellCheck={false} autoCorrect="off" autoCapitalize="off" autoComplete="off" aria-label="Typing area" />
       </div>
+      <p className="lc-fine">Typing sprint: {seconds} seconds. You can fix a mistake, but accuracy counts your first attempt.</p>
     </div>
   );
 }
@@ -339,14 +405,14 @@ function LessonPlayer({ lesson, tierId, entry, isSubscribed, nextLesson, onLevel
       </div>
 
       <div className="lc-goals">
-        <span className="lc-goals-t">Level {levelNo} · {spec.hint}</span>
+        <span className="lc-goals-t">Level {levelNo} · {spec.hint} · {spec.secs}s sprint</span>
         <span className="lc-goal"><Stars count={1} max={1} size=".8rem" /> {goals.pass}% acc</span>
         <span className="lc-goal"><Stars count={2} max={2} size=".8rem" /> {goals.two.acc}% · {goals.two.wpm} WPM</span>
         <span className="lc-goal"><Stars count={3} size=".8rem" /> {goals.three.acc}% · {goals.three.wpm} WPM</span>
       </div>
 
       {phase === "play" ? (
-        <LevelRunner key={`${levelNo}-${attempt}`} text={text} lessonKeys={lessonKeys} guideMode={spec.guide} onComplete={handleComplete} />
+        <LevelRunner key={`${levelNo}-${attempt}`} text={text} seconds={spec.secs} goals={goals} lessonKeys={lessonKeys} guideMode={spec.guide} onComplete={handleComplete} />
       ) : (
         <div className="tp-card lc-res">
           <div className="lc-res-top">
@@ -358,9 +424,10 @@ function LessonPlayer({ lesson, tierId, entry, isSubscribed, nextLesson, onLevel
           <div className="lc-res-stats">
             <div><b style={{ color: "var(--acb)" }}>{result.wpm}</b><span>WPM</span></div>
             <div><b style={{ color: "var(--ok)" }}>{result.accuracy}%</b><span>Accuracy</span></div>
+            <div><b>{result.bestStreak}</b><span>Best streak</span></div>
             <div><b>{result.stars}/3</b><span>Stars</span></div>
           </div>
-          {result.stars === 0 && <p className="lc-res-note">You need {goals.pass}% accuracy to earn a star. Slow down and aim for clean keystrokes.</p>}
+          {result.stars === 0 && <p className="lc-res-note">{result.attempted < MIN_CHARS ? `Type at least ${MIN_CHARS} characters for the level to count.` : `You need ${goals.pass}% accuracy to earn a star. Slow down and aim for clean keystrokes. Mistakes (${result.mistakes}) stay counted even if you fix them.`}</p>}
           {result.stars > 0 && result.stars < 3 && (
             <p className="lc-res-note">
               {result.stars === 1 ? `Reach ${goals.two.acc}% and ${goals.two.wpm} WPM for 2 stars.` : `Reach ${goals.three.acc}% and ${goals.three.wpm} WPM for 3 stars.`}
@@ -688,7 +755,8 @@ const CSS = `
 .lc-ltitle{font-family:'Bebas Neue',sans-serif;font-weight:400;font-size:1.6rem;letter-spacing:2px;color:var(--w)}
 .lc-linst{font-size:.82rem;color:var(--g3);line-height:1.6;margin-top:4px;max-width:520px}
 .lc-lscore{display:flex;flex-direction:column;align-items:flex-end;gap:4px;font-size:.72rem;color:var(--g4);font-weight:600}
-.lc-levels{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;margin-bottom:12px}
+.lc-levels{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.lc-lv{min-width:0}
 .lc-lv{display:flex;flex-direction:column;align-items:center;gap:3px;padding:9px 4px;border-radius:12px;border:1.5px solid var(--g6);background:var(--g8);color:var(--g3);transition:border-color .15s,background .15s}
 .lc-lv.on{border-color:var(--acb);background:color-mix(in srgb,var(--acb) 10%,transparent)}
 .lc-lv.done .lc-lv-n{color:var(--ok)}
@@ -716,7 +784,7 @@ const CSS = `
 .lc-res{padding:24px 20px;text-align:center;animation:tpRise .35s ease both}
 .lc-res-top{display:flex;flex-direction:column;align-items:center;gap:8px;margin-bottom:16px}
 .lc-res-t{font-size:1.7rem}
-.lc-res-stats{display:grid;grid-template-columns:repeat(3,1fr);border:1px solid var(--g6);border-radius:12px;overflow:hidden;margin-bottom:14px}
+.lc-res-stats{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--g6);border-radius:12px;overflow:hidden;margin-bottom:14px}
 .lc-res-stats>div{padding:14px 6px;background:var(--g75)}
 .lc-res-stats>div+div{border-left:1px solid var(--g6)}
 .lc-res-stats b{display:block;font-family:'Bebas Neue',sans-serif;font-weight:400;font-size:1.9rem;line-height:1;color:var(--w)}
@@ -725,6 +793,13 @@ const CSS = `
 .lc-res-final{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;margin-bottom:14px;padding:10px;border-radius:12px;background:color-mix(in srgb,var(--star) 12%,transparent);font-size:.82rem;font-weight:700;color:var(--w)}
 .lc-res-actions{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
 
+.lc-hud{display:grid;grid-template-columns:1.3fr 1fr 1fr 1fr;gap:8px;margin:2px 0 10px}
+.lc-hud>div{background:var(--g8);border:1px solid var(--g6);border-radius:12px;padding:10px 6px;text-align:center}
+.lc-hud b{display:block;font-family:'Bebas Neue',sans-serif;font-weight:400;font-size:1.7rem;letter-spacing:1px;line-height:1;color:var(--w);font-variant-numeric:tabular-nums}
+.lc-hud span{display:block;margin-top:3px;font-size:.58rem;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:var(--g4)}
+.lc-hud-time.low{color:var(--bad)!important}
+.lc-cheer{min-height:22px;margin:2px 0 6px;text-align:center;font-size:.86rem;font-weight:800;color:var(--acb)}
+.lc-fine{margin-top:10px;text-align:center;font-size:.72rem;color:var(--g4);line-height:1.5}
 @media (hover:hover){
   .lc-tier:not(.locked):hover{border-color:var(--acb)}
   .lc-lesson:not(.locked):hover{border-color:var(--acb);transform:translateY(-2px)}
@@ -746,14 +821,19 @@ const CSS = `
   .lc-lessons{grid-template-columns:1fr;padding:0 12px 12px}
   .lc-lhead{padding:14px;flex-direction:column;align-items:flex-start}
   .lc-lscore{align-items:flex-start}
-  .lc-levels{gap:5px}
-  .lc-lv{padding:8px 2px}
+  .lc-levels{gap:4px}
+  .lc-lv{padding:8px 0}
+  .lc-lv .tp-stars{font-size:.62rem!important;gap:1px}
+  .lc-lv-n{font-size:1.15rem}
   .lc-lv-name{display:none}
   .lc-goals{padding:10px 12px}
   .lc-goals-t{flex-basis:100%}
   .lc-hands{zoom:.7;margin-bottom:0}
   .lc-guide{padding:12px 10px}
   .lc-text-box{padding:16px 14px}
+  .lc-hud{gap:6px}
+  .lc-hud b{font-size:1.4rem}
+  .lc-res-stats b{font-size:1.5rem}
   .lc-res-actions .tp-btn{flex:1 1 100%}
 }
 `;
