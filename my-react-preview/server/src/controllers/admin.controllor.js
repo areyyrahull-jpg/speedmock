@@ -19,6 +19,14 @@ const { supabaseAdmin: supabase } = require("../config/supabaseAdmin");
 const idxToOption = (i) => ['A','B','C','D'][i] ?? 'A';
 const optionToIdx = (o) => ['A','B','C','D'].indexOf((o||'A').toUpperCase());
 
+// Tiers are stored as 'TIER_1' | 'TIER_2' (null = applies to both tiers).
+// Accepts 'TIER_1', 'Tier-1', 'tier 1', 1, '1' ... and returns the canonical value or null.
+const normalizeTier = (v) => {
+  if (v == null || v === '') return null;
+  const m = String(v).trim().match(/([12])$/);
+  return m ? `TIER_${m[1]}` : null;
+};
+
 // Build bilingual options array from flat columns for the frontend
 const rowToOptions = (q) => [
   { text: q.option_a, textHi: q.option_a_hi, imageUrl: q.option_a_image },
@@ -181,7 +189,7 @@ const listTests = async (req, res) => {
 const createTest = async (req, res) => {
   try {
     const { testType, examId, subjectId, topicId, testName, testYear,
-      totalQuestions, durationMinutes, displayOrder, description, testDate } = req.body;
+      totalQuestions, durationMinutes, displayOrder, description, testDate, tier } = req.body;
 
     if (!testType || !examId || !testName || !totalQuestions || !durationMinutes) {
       return res.status(400).json({ success: false, message: 'testType, examId, testName, totalQuestions and durationMinutes are required.' });
@@ -212,6 +220,13 @@ const createTest = async (req, res) => {
         display_order: displayOrder || 0, is_active: true };
     } else {
       return res.status(400).json({ success: false, message: `Unknown testType: ${testType}` });
+    }
+
+    // Optional tier (SSC CGL / CHSL). Needs a `tier` column on all 4 test tables.
+    if (tier !== undefined && tier !== null && tier !== '') {
+      const t = normalizeTier(tier);
+      if (!t) return res.status(400).json({ success: false, message: 'tier must be TIER_1 or TIER_2.' });
+      payload.tier = t;
     }
 
     const { data, error } = await supabase.from(table).insert(payload).select().single();
@@ -247,7 +262,7 @@ const updateTest = async (req, res) => {
     const {
       examId, subjectId, topicId,
       testName, totalQuestions, durationMinutes, displayOrder,
-      isActive, description, testYear, testDate, testNumber,
+      isActive, description, testYear, testDate, testNumber, tier,
     } = req.body;
 
     // Fields present on all 4 tables.
@@ -258,6 +273,15 @@ const updateTest = async (req, res) => {
     if (durationMinutes !== undefined) updates.duration_minutes = Number(durationMinutes);
     if (displayOrder !== undefined)    updates.display_order = Number(displayOrder);
     if (isActive !== undefined)        updates.is_active = Boolean(isActive);
+
+    // Tier exists on all 4 tables. undefined = leave unchanged; null / '' = clear it.
+    if (tier !== undefined) {
+      const t = normalizeTier(tier);
+      if (tier !== null && tier !== '' && !t) {
+        return res.status(400).json({ success: false, message: 'tier must be TIER_1 or TIER_2.' });
+      }
+      updates.tier = t;
+    }
 
     // Fields that only exist on SOME of the 4 tables — scoped exactly
     // like createTest's own per-type payloads above.
@@ -478,7 +502,7 @@ const createQuestion = async (req, res) => {
       marks: Number(marks), negative_marking: Number(negativeMarking),
       is_pyq: Boolean(isPyq), pyq_year: pyqYear || null,
       pyq_exam_date: pyqExamDate || null,
-      tier: tier || null,
+      tier: normalizeTier(tier),
       status: 'PUBLISHED',
     };
 
@@ -534,7 +558,7 @@ const updateQuestion = async (req, res) => {
     if (isPyq !== undefined)          updates.is_pyq = Boolean(isPyq);
     if (pyqYear !== undefined)        updates.pyq_year = pyqYear;
     if (pyqExamDate !== undefined)    updates.pyq_exam_date = pyqExamDate;
-    if (tier !== undefined)           updates.tier = tier || null;
+    if (tier !== undefined)           updates.tier = normalizeTier(tier);
 
     if (options !== undefined) {
       updates.option_a = options[0]?.text || options[0] || null;
@@ -626,7 +650,7 @@ const bulkImportQuestions = async (req, res) => {
         marks: Number(q.marks || 1), negative_marking: Number(q.negativeMarking || 0.25),
         is_pyq: Boolean(isPyq), pyq_year: q.pyqYear || null,
         pyq_exam_date: q.pyqExamDate || null,
-        tier: q.tier || batchTier || null,
+        tier: normalizeTier(q.tier) || normalizeTier(batchTier),
         status: 'PUBLISHED',
       };
     });
