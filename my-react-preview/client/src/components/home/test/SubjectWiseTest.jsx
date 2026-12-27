@@ -1,6 +1,6 @@
 import { useState, useMemo } from "react";
 import { useInjectCSS, PageHeader, FilterBar, TestCard, EmptyState, useTestFilters } from "./TestListShared";
-import { useTestsList, examDisplayName } from "./UseTestList";
+import { useTestsList, examDisplayName, isTieredExam, tierOptions } from "./UseTestList";
 import { useExam } from "../../../context/ExamContext"; // ← adjust path to match your project structure
 import PyqCustomTestBuilder from "./PyqCustomTestBuilder";
 
@@ -25,7 +25,9 @@ export default function SubjectWiseTests({
   const [showBuilder, setShowBuilder] = useState(false);
 
   useInjectCSS();
-  const { tests, loading, error, refetch } = useTestsList(activeExamId, "subject", userId);
+  const tiered = isTieredExam(activeExamId);
+  const [tier, setTier] = useState(null); // null = all
+  const { tests, loading, error, refetch } = useTestsList(activeExamId, "subject", userId, tiered ? tier : undefined);
   const { search, setSearch, statusFilter, setStatusFilter, filterFn } = useTestFilters();
 
   const filtered = tests.filter(filterFn);
@@ -67,6 +69,17 @@ export default function SubjectWiseTests({
       </PageHeader>
 
       <div className="tl-body">
+        {tiered && (
+          <div className="tl-filter-pill" style={{ width: "fit-content", marginBottom: 14 }}>
+            {tierOptions(activeExamId).map(o => (
+              <button key={o.label} className={`tl-filter-btn${tier === o.value ? " active" : ""}`}
+                onClick={() => setTier(o.value)}>
+                {o.label}
+              </button>
+            ))}
+          </div>
+        )}
+
         <FilterBar
           search={search} onSearch={setSearch}
           statusFilter={statusFilter} onStatusChange={setStatusFilter}
