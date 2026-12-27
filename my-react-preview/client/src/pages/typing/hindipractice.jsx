@@ -1,7 +1,90 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, memo } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { PqThemeToggle } from "../../services/usePqTheme";
-import { THEME_CSS, useThemeState } from "./typingShared";
+import { usePqTheme, PqThemeToggle } from "../../services/usePqTheme";
+
+/* ═══ Theme + fonts (built in, so this page needs no other file) ═══ */
+/* Fonts are loaded once (not re-@imported on every render) */
+if (typeof document !== "undefined" && !document.getElementById("tp-fonts")) {
+  const l = document.createElement("link");
+  l.id = "tp-fonts";
+  l.rel = "stylesheet";
+  l.href =
+    "https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Outfit:wght@400;500;600;700;800&family=Courier+Prime:wght@400;700&family=Noto+Sans+Devanagari:wght@400;600&display=swap";
+  document.head.appendChild(l);
+}
+
+/** Pages receive [theme, setTheme] from the hub so every tab stays in sync;
+ *  standalone usage falls back to the hook. */
+function useThemeState(external) {
+  const own = usePqTheme();
+  return external || own;
+}
+
+/* One palette for all typing pages. `data-lang="hi"` swaps pink for orange. */
+const THEME_CSS = `
+.tp{
+  --g9:#0e0e12;--g8:#18181f;--g75:#1e1e28;--g7:#252532;--g6:#32323f;--g4:#7a7a90;--g3:#9a9ab0;--g2:#c8c8d8;--w:#ffffff;
+  --ac:#e91e8c;--acb:#ff3aaa;--acd:#b5005f;
+  --ok:#22c55e;--bad:#ef4444;--info:#4db6f7;--star:#fbbf24;
+  min-height:100vh;min-height:100dvh;background:var(--g9);color:var(--g2);
+  font-family:'Outfit',sans-serif;-webkit-tap-highlight-color:transparent;
+  background-image:radial-gradient(ellipse 60% 35% at 50% 0%,color-mix(in srgb,var(--acb) 9%,transparent),transparent 60%);
+}
+.tp[data-lang="hi"]{--ac:#ff6f00;--acb:#ffa726;--acd:#e65100}
+.tp[data-pqtheme="light"]{
+  --g9:#f5f5f8;--g8:#ffffff;--g75:#eeeef4;--g7:#e4e4ec;--g6:#d4d4df;--g4:#6b6b80;--g3:#5a5a70;--g2:#1a1a2e;--w:#1a1a2e;
+  --ac:#c026d3;--acb:#d946ef;--acd:#9c1abf;--ok:#059669;--bad:#dc2626;--info:#0284c7;--star:#f59e0b;
+}
+.tp[data-pqtheme="light"][data-lang="hi"]{--ac:#b45309;--acb:#d97706;--acd:#92400e}
+.tp[data-pqtheme="yellow"]{
+  --g9:#f4ecd8;--g8:#ede0c4;--g75:#e8dab8;--g7:#ddd0a8;--g6:#d0c090;--g4:#7a6a50;--g3:#5a4a34;--g2:#2e1f0a;--w:#2e1f0a;
+  --ac:#b45309;--acb:#d97706;--acd:#92400e;--ok:#047857;--bad:#b91c1c;--info:#0369a1;--star:#d97706;
+}
+.tp *,.tp *::before,.tp *::after{box-sizing:border-box}
+.tp h1,.tp h2,.tp h3,.tp p{margin:0}
+.tp button{font-family:inherit;cursor:pointer}
+.tp button:focus-visible{outline:2px solid var(--acb);outline-offset:2px}
+.tp-display{font-family:'Bebas Neue',sans-serif;font-weight:400;letter-spacing:2px}
+
+/* theme toggle */
+.tp .pq-theme-toggle{display:flex;align-items:center;gap:3px;background:var(--g8);border:1px solid var(--g6);border-radius:999px;padding:3px;flex-shrink:0}
+.tp .pq-theme-btn{width:30px;height:30px;border-radius:50%;border:0;background:transparent;font-size:14px;display:flex;align-items:center;justify-content:center;opacity:.5;transition:opacity .15s,background .15s}
+.tp .pq-theme-btn.active{opacity:1;background:color-mix(in srgb,var(--w) 10%,transparent);box-shadow:0 0 0 1px var(--g6)}
+
+/* shared bits */
+.tp-back{display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:0;background:none;border:0;color:var(--g4);font-size:.84rem;font-weight:600;transition:color .15s}
+.tp-card{background:var(--g8);border:1px solid var(--g6);border-radius:18px}
+.tp-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:46px;padding:0 22px;border-radius:12px;border:1px solid transparent;font-size:.88rem;font-weight:700;transition:transform .15s,box-shadow .15s,border-color .15s,color .15s}
+.tp-btn.primary{background:linear-gradient(135deg,var(--acb),var(--acd));color:#fff;box-shadow:0 4px 18px color-mix(in srgb,var(--acb) 35%,transparent)}
+.tp-btn.ghost{background:transparent;border-color:var(--g6);color:var(--g3)}
+.tp-btn:disabled{opacity:.5;cursor:not-allowed}
+.tp-stars{display:inline-flex;gap:2px;line-height:1}
+.tp-star{color:var(--g6)}
+.tp-star.on{color:var(--star)}
+.tp-star.pop{animation:tpPop .45s cubic-bezier(.34,1.56,.64,1) both}
+
+/* typed characters */
+.tp .c{color:var(--g4)}
+.tp .c-ok{color:var(--ok)}
+.tp .c-bad{color:var(--bad);background:color-mix(in srgb,var(--bad) 18%,transparent);border-radius:2px}
+.tp .c-cur{color:var(--w);border-bottom:2px solid var(--acb)}
+
+/* invisible textarea laid over the text: click/tap anywhere to type, soft keyboards just work */
+.tp-hidden-input{position:absolute;inset:0;width:100%;height:100%;opacity:0;resize:none;border:0;outline:0;background:transparent;color:transparent;caret-color:transparent;font-size:16px;z-index:2;cursor:text}
+.tp-focus-hint{position:absolute;inset:0;z-index:1;display:flex;align-items:center;justify-content:center;text-align:center;padding:12px;border-radius:inherit;pointer-events:none;
+  background:color-mix(in srgb,var(--g75) 72%,transparent);backdrop-filter:blur(2px);font-size:.9rem;font-weight:700;color:var(--g3)}
+
+@keyframes tpPop{0%{opacity:0;transform:scale(.3) rotate(-25deg)}100%{opacity:1;transform:none}}
+@keyframes tpRise{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+@media (hover:hover){
+  .tp-back:hover{color:var(--acb)}
+  .tp-btn.primary:hover:not(:disabled){transform:translateY(-2px);box-shadow:0 8px 26px color-mix(in srgb,var(--acb) 50%,transparent)}
+  .tp-btn.ghost:hover:not(:disabled){border-color:var(--acb);color:var(--acb)}
+}
+@media (prefers-reduced-motion:reduce){
+  .tp *,.tp *::before,.tp *::after{animation:none!important;transition:none!important}
+}
+`;
 
 /* ═══ Timed practice engine (single screen, timer starts on first keystroke) ═══ */
 const DURATIONS = [
@@ -164,6 +247,8 @@ function TimedPractice({ config, initialSeconds = 60, onBack, themeState, layout
   const boxRef = useRef(null);
   const startRef = useRef(0);
   const doneRef = useRef(false);
+  const firstRef = useRef([]);                          // first attempt at each position: 1 = right, 0 = wrong
+  const tallyRef = useRef({ attempted: 0, correct: 0 }); // accuracy is built only from first attempts
   const latest = useRef({ text, input: "", total });
   latest.current.text = text;
   latest.current.total = total;
@@ -175,11 +260,12 @@ function TimedPractice({ config, initialSeconds = 60, onBack, themeState, layout
     if (doneRef.current) return;
     doneRef.current = true;
     const { text: t, total: tot } = latest.current;
-    const { correct, errors } = score(t, val);
+    const { correct: net } = score(t, val);              // characters that are right in the final text (for speed)
+    const { attempted, correct } = tallyRef.current;     // first attempts (for accuracy)
     const s = {
-      wpm: calcWpm(correct, cpw, secs),
-      accuracy: val.length ? Math.round((correct / val.length) * 100) : 100,
-      errors, correctChars: correct, totalChars: val.length,
+      wpm: calcWpm(net, cpw, secs),
+      accuracy: attempted ? Math.round((correct / attempted) * 100) : 100,
+      errors: attempted - correct, correctChars: correct, totalChars: attempted, netChars: net,
     };
     setElapsed(secs);
     setStats(s);
@@ -210,6 +296,19 @@ function TimedPractice({ config, initialSeconds = 60, onBack, themeState, layout
     if (doneRef.current) return;
     const val = e.target.value;
     if (val.length > text.length) return;
+    // Accuracy counts only the FIRST attempt at each position. Backspacing and retyping never changes it.
+    const prev = latest.current.input;
+    if (val.length > prev.length) {
+      const f = firstRef.current, tl = tallyRef.current;
+      for (let i = prev.length; i < val.length; i++) {
+        if (f[i] === undefined) {
+          const ok = val[i] === text[i];
+          f[i] = ok ? 1 : 0;
+          tl.attempted++;
+          if (ok) tl.correct++;
+        }
+      }
+    }
     if (status === "idle" && val.length > 0) {
       startRef.current = performance.now();
       setStatus("running");
@@ -222,6 +321,8 @@ function TimedPractice({ config, initialSeconds = 60, onBack, themeState, layout
   const reset = useCallback((fresh, secs) => {
     doneRef.current = false;
     latest.current.input = "";
+    firstRef.current = [];
+    tallyRef.current = { attempted: 0, correct: 0 };
     setInput(""); setElapsed(0); setStats(null); setStatus("idle"); setIsNewBest(false);
     if (fresh) setText(buildText(passages, secs, cpw));
     focusInput();
@@ -260,8 +361,16 @@ function TimedPractice({ config, initialSeconds = 60, onBack, themeState, layout
 
   const remaining = Math.max(0, Math.ceil(total - elapsed));
   const timeCls = remaining <= total * 0.15 ? "low" : remaining <= total * 0.4 ? "warn" : "";
-  const liveWpm = status === "idle" ? 0 : calcWpm(counts.correct, cpw, elapsed);
-  const liveAcc = input.length ? Math.round((counts.correct / input.length) * 100) : 100;
+  const liveWpm = status === "idle" ? 0 : calcWpm(counts.correct, cpw, Math.max(elapsed, 4)); // smooth the first seconds
+  const tally = tallyRef.current;
+  const liveAcc = tally.attempted ? Math.round((tally.correct / tally.attempted) * 100) : 100;
+  const liveErrors = tally.attempted - tally.correct;
+
+  // keep the caret at the end and block moves that would let people edit earlier text
+  const caretToEnd = (e) => { const t = e.target, n = t.value.length; if (t.selectionStart !== n || t.selectionEnd !== n) t.setSelectionRange(n, n); };
+  const guardKeys = (e) => {
+    if (["ArrowLeft", "ArrowUp", "Home", "PageUp", "Delete"].includes(e.key) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a")) e.preventDefault();
+  };
   const unitLabel = (d) => `${d.n}${L[d.unit]}`;
   const grade = stats && (grades.find((g) => stats.wpm >= g.min) || grades[grades.length - 1]);
   const handleBack = onBack || (() => window.history.back());
@@ -307,7 +416,7 @@ function TimedPractice({ config, initialSeconds = 60, onBack, themeState, layout
                 <div className="tpr-stats">
                   <div><div className="tpr-stat-v" style={{ color: "var(--acb)" }}>{liveWpm}</div><div className="tpr-stat-l">WPM</div></div>
                   <div><div className="tpr-stat-v" style={{ color: "var(--ok)" }}>{liveAcc}%</div><div className="tpr-stat-l">{L.accuracy}</div></div>
-                  <div><div className="tpr-stat-v" style={{ color: counts.errors > 5 ? "var(--bad)" : "var(--g2)" }}>{counts.errors}</div><div className="tpr-stat-l">{L.errors}</div></div>
+                  <div><div className="tpr-stat-v" style={{ color: liveErrors > 5 ? "var(--bad)" : "var(--g2)" }}>{liveErrors}</div><div className="tpr-stat-l">{L.errors}</div></div>
                 </div>
                 <div className="tpr-retry-wrap">
                   <button className="tp-btn ghost" style={{ minHeight: 40, padding: "0 16px" }} onClick={handleRetry}>↻ {L.retry}</button>
@@ -328,6 +437,7 @@ function TimedPractice({ config, initialSeconds = 60, onBack, themeState, layout
                 <textarea ref={inputRef} className="tp-hidden-input" value={input}
                   onChange={handleChange} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
                   onPaste={(e) => e.preventDefault()} onDrop={(e) => e.preventDefault()}
+                  onKeyDown={guardKeys} onKeyUp={caretToEnd} onClick={caretToEnd} onSelect={caretToEnd}
                   spellCheck={false} autoCorrect="off" autoCapitalize="off" autoComplete="off"
                   aria-label={L.inputLabel} />
               </div>
@@ -352,7 +462,7 @@ function TimedPractice({ config, initialSeconds = 60, onBack, themeState, layout
                 <div><b>{stats.totalChars}</b><span>{L.charsTyped}</span></div>
                 <div><b style={{ color: "var(--ok)" }}>{stats.correctChars}</b><span>{L.correct}</span></div>
                 <div><b style={{ color: stats.errors ? "var(--bad)" : "var(--ok)" }}>{stats.errors}</b><span>{L.wrong}</span></div>
-                <div><b>{Math.floor(stats.correctChars / cpw)}</b><span>{L.words}</span></div>
+                <div><b>{Math.floor(stats.netChars / cpw)}</b><span>{L.words}</span></div>
               </div>
 
               <div className="tpr-cut">
@@ -408,7 +518,7 @@ const CONFIG = {
     time: "शेष समय", timeIdle: "टाइप करते ही शुरू", accuracy: "सटीकता", errors: "गलतियाँ",
     retry: "फिर से करें", retryNote: "फिर से दबाने पर नया अनुच्छेद आएगा", retryHint: "एक बार दबाने पर यही अनुच्छेद, दो बार दबाने पर नया।",
     focus: "टाइप करने के लिए यहाँ क्लिक करें", inputLabel: "टाइपिंग क्षेत्र",
-    hintIdle: "पहली पंक्ति पढ़ें और टाइप करना शुरू करें। पहले सटीकता, फिर गति।", hintRun: "टाइप करते रहें। गलती होने पर Backspace दबाएँ।",
+    hintIdle: "पहली पंक्ति पढ़ें और टाइप करना शुरू करें। पहले सटीकता, फिर गति।", hintRun: "टाइप करते रहें। गलती सुधार सकते हैं, पर सटीकता पहली कोशिश से गिनी जाती है।",
     done: "अभ्यास पूर्ण", newBest: "नया व्यक्तिगत रिकॉर्ड!",
     charsTyped: "टाइप किए", correct: "सही", wrong: "गलत", words: "शब्द",
     cutoffTitle: "SSC कट-ऑफ",
