@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { apiFetch } from "../../services/apiFetch";
 import { AdminModal, ConfirmDialog, Toast, useToast } from "./AdminPanel";
-import { TierSelect, TierBadge, isTieredExam, normalizeTier } from "./adminTier";
+import { TierSelect, TierBadge, tierKind, normalizeTier } from "./adminTier";
 
 const TEST_TYPES = [
   { id:"pyq",     label:"PYQ Paper",      icon:"📜" },
@@ -193,7 +193,8 @@ export default function AdminTests({ onViewQuestions }) {
   };
 
   // Shown for CGL/CHSL, and ALWAYS when editing an existing test so a tier can be set on any deployed test.
-  const formTiered = !!editing || isTieredExam(exams, form.examId);
+  const formKind = tierKind(exams, form.examId);
+  const formTiered = !!editing || !!formKind;
   const visibleTests = tierFilter ? tests.filter(t => normalizeTier(t.tier) === tierFilter) : tests;
 
   const typeLabel = (type) => TEST_TYPES.find(t=>t.id===type)?.label || type;
@@ -213,8 +214,8 @@ export default function AdminTests({ onViewQuestions }) {
         </select>
         <select className="adm-select" value={tierFilter} onChange={e=>setTierFilter(e.target.value)}>
           <option value="">All Tiers</option>
-          <option value="TIER_1">Tier 1</option>
-          <option value="TIER_2">Tier 2</option>
+          <option value="TIER_1">Tier 1 / Undergraduate</option>
+          <option value="TIER_2">Tier 2 / Graduate</option>
         </select>
         <button className="adm-btn adm-btn-ghost" onClick={openBatchModal}>⚡ Generate Batches</button>
         <button className="adm-btn adm-btn-primary" onClick={openCreate}>+ New Test</button>
@@ -237,7 +238,7 @@ export default function AdminTests({ onViewQuestions }) {
                   <td>{typeIcon(t._type)} {t.test_name}{t.test_year ? ` (${t.test_year})` : ""}</td>
                   <td><span className="adm-badge grey">{t.exam_id}</span></td>
                   <td><span className="adm-badge purple">{typeLabel(t._type)}</span></td>
-                  <td><TierBadge tier={t.tier}/></td>
+                  <td><TierBadge tier={t.tier} kind={tierKind(exams, t.exam_id)}/></td>
                   <td className="adm-mono">{t.total_questions}</td>
                   <td className="adm-mono">{t.duration_minutes}m</td>
                   <td><span className={`adm-badge ${t.is_active ? "green" : "grey"}`}>{t.is_active ? "Yes" : "No"}</span></td>
@@ -307,9 +308,8 @@ export default function AdminTests({ onViewQuestions }) {
         )}
 
         {formTiered && (
-          <TierSelect value={form.tier} onChange={v=>setForm(f=>({...f, tier:v}))}
-            label="Tier (SSC CGL / CHSL)"
-            hint="Pick which tier this test belongs to. Leave as “No specific tier” for a test that covers both."
+          <TierSelect value={form.tier} onChange={v=>setForm(f=>({...f, tier:v}))} kind={formKind}
+            hint="Pick which tier / level this test belongs to. Leave on the first option for a test that covers both."
             style={{maxWidth:260}}/>
         )}
 
