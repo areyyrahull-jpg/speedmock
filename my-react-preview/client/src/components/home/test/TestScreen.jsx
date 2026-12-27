@@ -44,6 +44,7 @@ body{font-family:'Outfit',sans-serif;background:#0b0b10;color:#f0f0f0}
 }
 .ts-timer.warn{border-color:rgba(245,158,11,.4);background:rgba(245,158,11,.06)}
 .ts-timer.danger{border-color:rgba(239,68,68,.5);animation:ts-blink 1s infinite}
+.ts-timers{display:flex;align-items:center;gap:12px}
 .ts-timer-icon{font-size:14px}
 .ts-timer-val{font-size:18px;font-weight:700;color:var(--t);letter-spacing:1px}
 .ts-timer.warn .ts-timer-val{color:var(--amber)}
@@ -451,23 +452,29 @@ font-size:11px;align-items:center;border-bottom:1px solid var(--b)}
   .ts-body{flex-direction:column}
   .ts-jump-topbar-btn{display:flex}
 
-  /* ── TOP BAR (phones) ──
-     Before: timer + jump + EN|हि + theme + pause all squeezed into ~32px
-     grey icons. Now one clean row of big, high-contrast 40px targets:
-       [ timer(s) ]  ......  [ palette ] [ pause ] [ ⋯ more ]
-     Language / theme / fullscreen moved into the ⋯ menu. */
-  .ts-topbar{gap:8px;padding:6px 10px;min-height:54px;flex-wrap:nowrap}
-  .ts-brand,.ts-exam-name,.ts-timer-lbl{display:none}
+  /* ── TOP BAR (phones) — built so nothing can overlap ──
+       [ timer(s) ]  ········  [ palette ] [ pause ] [ ⋯ ]
+     • timers never shrink (no clipped digits); in sectional tests the two timers
+       STACK in one column instead of sitting side by side, so the bar stays narrow
+     • the right-hand buttons never shrink either
+     • if a phone is STILL too narrow (huge system font, long exam…), the bar WRAPS
+       onto a second line instead of overlapping — the question area re-fits itself. */
+  .ts-topbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:6px 8px;padding:6px 10px;min-height:54px}
+  .ts-brand,.ts-exam-name{display:none}
   .ts-desktop-only{display:none !important}
-  .ts-timer{padding:6px 10px;gap:5px;flex-shrink:0;white-space:nowrap;border-radius:10px}
-  .ts-timer-icon{font-size:12px}
-  .ts-timer-val{font-size:15px;letter-spacing:.5px}
-  .ts-top-actions{gap:8px;margin-left:auto}
-  .ts-icon-btn{width:40px;height:40px;border-radius:10px;color:var(--t);background:var(--bg3);border-color:var(--m2)}
+  .ts-timers{flex-direction:column;align-items:flex-start;gap:3px;flex:0 0 auto}
+  .ts-timers .ts-timer{flex:0 0 auto;white-space:nowrap;gap:6px;padding:6px 10px;border-radius:10px}
+  .ts-timers--two .ts-timer{padding:2px 8px;border-radius:8px}
+  .ts-timer-icon{display:none}
+  .ts-timer-val{font-size:16px;letter-spacing:0;line-height:1.15}
+  .ts-timers--two .ts-timer-val{font-size:13.5px}
+  .ts-timer-lbl{display:inline;font-size:7.5px;letter-spacing:.8px}
+  .ts-top-actions{flex:0 0 auto;gap:6px;margin-left:auto}
+  .ts-icon-btn{width:40px;height:40px;flex:0 0 auto;border-radius:10px;color:var(--t);background:var(--bg3);border-color:var(--m2)}
   .ts-more-btn{display:flex}
   .ts-pause-btn{width:40px;height:40px;padding:0;justify-content:center;border-radius:10px;color:var(--t);border-color:var(--m2)}
   .ts-pause-lbl{display:none}
-  .ts-jump-topbar-btn{height:40px;padding:0 12px;border-radius:10px;gap:7px;font-size:13px}
+  .ts-jump-topbar-btn{height:40px;padding:0 12px;border-radius:10px;gap:7px;font-size:13px;flex:0 0 auto}
   .ts-jump-topbar-count{font-size:11.5px;padding:2px 8px}
   .ts-review-badge{padding:6px 10px;font-size:10px}
 
@@ -531,16 +538,11 @@ font-size:11px;align-items:center;border-bottom:1px solid var(--b)}
   .ts-review-nav{padding:8px 0 calc(4px + env(safe-area-inset-bottom));flex-shrink:0}
 }
 
-@media(max-width:380px){
-  .ts-topbar{gap:6px;padding:6px 8px}
-  .ts-top-actions{gap:6px}
-  .ts-timer{padding:6px 8px}
-  .ts-timer-icon{display:none}
-  .ts-timer-val{font-size:14px;letter-spacing:0}
-  .ts-jump-topbar-btn{width:40px;padding:0;justify-content:center}   /* icon only — the header already shows "Q1 of 100" */
+@media(max-width:400px){
+  /* narrow phones: palette button becomes icon-only (the header already says "Q1 of 97") */
+  .ts-jump-topbar-btn{width:40px;padding:0;justify-content:center}
   .ts-jump-topbar-count{display:none}
 }
-@media(max-width:340px){ .ts-topbar{flex-wrap:wrap} }               /* safety net: wrap instead of overlapping */
 
 /* ── MOBILE PALETTE DRAWER (bottom sheet) ── */
 .ts-drawer-overlay{
@@ -1605,7 +1607,7 @@ export default function TestScreen({
         {isReview ? (
           <div className="ts-review-badge">📋 Review Mode</div>
         ) : (
-          <>
+          <div className={`ts-timers${sectional ? " ts-timers--two" : ""}`}>
             <div className={`ts-timer ${timer.isDanger ? "danger" : timer.isWarning ? "warn" : ""}`}>
               <span className="ts-timer-icon">⏱️</span>
               <span className="ts-timer-val">{timer.display}</span>
@@ -1623,7 +1625,7 @@ export default function TestScreen({
                 </div>
               );
             })()}
-          </>
+          </div>
         )}
 
         <div className="ts-top-actions">
@@ -1918,3 +1920,4 @@ export default function TestScreen({
     </div>
   );
 }
+
