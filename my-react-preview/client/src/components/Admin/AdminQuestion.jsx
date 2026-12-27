@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { apiFetch } from "../../services/apiFetch";
 import { AdminModal, ConfirmDialog, Toast, useToast } from "./AdminPanel";
-import { TierSelect, TierBadge, isTieredExam, normalizeTier } from "./adminTier";
+import { TierSelect, TierBadge, tierKind, normalizeTier } from "./adminTier";
 
 const PAGE_SIZE = 50;
 const DIFFICULTIES = ["EASY","MEDIUM","HARD"];
@@ -264,7 +264,8 @@ export default function AdminQuestions({ initialTest }) {
   };
 
   const totalPages = Math.max(1, Math.ceil(total/PAGE_SIZE));
-  const formTiered = isTieredExam(exams, form.examId);
+  const formKind = tierKind(exams, form.examId);
+  const formTiered = !!formKind;
 
   return (
     <>
@@ -316,7 +317,7 @@ export default function AdminQuestions({ initialTest }) {
                     <td><span className={`adm-badge ${q.difficulty==="EASY"?"green":q.difficulty==="HARD"?"amber":"grey"}`}>{q.difficulty}</span></td>
                     <td><span className="adm-badge green">{q.correct_option}</span></td>
                     <td><span className={`adm-badge ${q.is_pyq?"purple":"grey"}`}>{q.is_pyq?"PYQ":"Practice"}</span></td>
-                    <td><TierBadge tier={q.tier}/></td>
+                    <td><TierBadge tier={q.tier} kind={tierKind(exams, q.exam_id)}/></td>
                     <td className="adm-mono">{q.marks}</td>
                     <td onClick={e=>e.stopPropagation()}>
                       <div className="adm-row-actions">
@@ -378,9 +379,8 @@ export default function AdminQuestions({ initialTest }) {
         </div>
 
         {formTiered && (
-          <TierSelect value={form.tier} onChange={v=>setForm(f=>({...f, tier:v}))}
-            label="Tier (SSC CGL / CHSL)"
-            hint="Which tier this question appears in on the practice pages. “No specific tier” = shown in both."
+          <TierSelect value={form.tier} onChange={v=>setForm(f=>({...f, tier:v}))} kind={formKind}
+            hint="Which tier / level this question appears in on the practice pages. The first option = shown in both."
             style={{maxWidth:260}}/>
         )}
 
