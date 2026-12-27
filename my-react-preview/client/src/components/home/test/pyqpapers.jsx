@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useInjectCSS, PageHeader, FilterBar, TestCard, EmptyState, useTestFilters } from "./TestListShared";
-import { useTestsList, examDisplayName, TIERED_EXAMS } from "./UseTestList";
+import { useTestsList, examDisplayName, isTieredExam, tierOptions } from "./UseTestList";
 import { useExam } from "../../../context/ExamContext"; // ← adjust path to match your project structure
 
 /**
@@ -29,11 +29,11 @@ export default function PYQPapers({
   // dashboard, since no examName was ever passed down from App.jsx.
   const displayExamName = examName || examDisplayName(activeExamId);
 
-  // ── TIER TOGGLE — CGL/CHSL only ─────────────────────────────────
-  // Other exams (GD, MTS, CPO, NTPC, Group D...) don't have a Tier 1/
-  // Tier 2 PYQ split, so the toggle only renders for exams listed in
-  // TIERED_EXAMS. Defaults to Tier 1.
-  const showTierToggle = TIERED_EXAMS.includes((activeExamId || "").toLowerCase());
+  // ── TIER TOGGLE — CGL/CHSL (Tier 1/2) and NTPC (Undergraduate/Graduate) ──
+  // Stored values are always TIER_1 / TIER_2; labels come from tierOptions().
+  // Other exams don't have a split, so the toggle only renders for exams in
+  // TIERED_EXAMS. Defaults to the first level.
+  const showTierToggle = isTieredExam(activeExamId);
   const [tier, setTier] = useState("TIER_1");
   const activeTier = showTierToggle ? tier : undefined;
 
@@ -62,19 +62,16 @@ export default function PYQPapers({
       <div className="tl-body">
         {showTierToggle && (
           <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
-            {[
-              { id: "TIER_1", label: "Tier 1" },
-              { id: "TIER_2", label: "Tier 2" },
-            ].map(t => (
+            {tierOptions(activeExamId, false).map(t => (
               <button
-                key={t.id}
-                onClick={() => setTier(t.id)}
+                key={t.value}
+                onClick={() => setTier(t.value)}
                 style={{
                   padding: "8px 20px",
                   borderRadius: 9,
-                  border: tier === t.id ? "1px solid rgba(217,70,239,.4)" : "1px solid var(--b2)",
-                  background: tier === t.id ? "rgba(217,70,239,.12)" : "var(--bg3)",
-                  color: tier === t.id ? "var(--f)" : "var(--m)",
+                  border: tier === t.value ? "1px solid rgba(217,70,239,.4)" : "1px solid var(--b2)",
+                  background: tier === t.value ? "rgba(217,70,239,.12)" : "var(--bg3)",
+                  color: tier === t.value ? "var(--f)" : "var(--m)",
                   fontSize: 13,
                   fontWeight: 700,
                   cursor: "pointer",
