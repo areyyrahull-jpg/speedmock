@@ -21,9 +21,13 @@ const optionToIdx = (o) => ['A','B','C','D'].indexOf((o||'A').toUpperCase());
 
 // Tiers are stored as 'TIER_1' | 'TIER_2' (null = applies to both tiers).
 // Accepts 'TIER_1', 'Tier-1', 'tier 1', 1, '1' ... and returns the canonical value or null.
+// RRB NTPC uses levels instead: Undergraduate = TIER_1, Graduate = TIER_2.
 const normalizeTier = (v) => {
   if (v == null || v === '') return null;
-  const m = String(v).trim().match(/([12])$/);
+  const t = String(v).trim();
+  if (/^under/i.test(t)) return 'TIER_1';   // check before "grad" — 'undergraduate' contains it
+  if (/^grad/i.test(t))  return 'TIER_2';
+  const m = t.match(/([12])$/);
   return m ? `TIER_${m[1]}` : null;
 };
 
@@ -225,7 +229,7 @@ const createTest = async (req, res) => {
     // Optional tier (SSC CGL / CHSL). Needs a `tier` column on all 4 test tables.
     if (tier !== undefined && tier !== null && tier !== '') {
       const t = normalizeTier(tier);
-      if (!t) return res.status(400).json({ success: false, message: 'tier must be TIER_1 or TIER_2.' });
+      if (!t) return res.status(400).json({ success: false, message: 'tier must be TIER_1/TIER_2 (or Undergraduate/Graduate for NTPC).' });
       payload.tier = t;
     }
 
@@ -278,7 +282,7 @@ const updateTest = async (req, res) => {
     if (tier !== undefined) {
       const t = normalizeTier(tier);
       if (tier !== null && tier !== '' && !t) {
-        return res.status(400).json({ success: false, message: 'tier must be TIER_1 or TIER_2.' });
+        return res.status(400).json({ success: false, message: 'tier must be TIER_1/TIER_2 (or Undergraduate/Graduate for NTPC).' });
       }
       updates.tier = t;
     }
