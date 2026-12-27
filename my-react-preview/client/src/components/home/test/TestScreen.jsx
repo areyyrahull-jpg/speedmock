@@ -216,7 +216,7 @@ animation:ts-rise .3s ease both;flex-wrap:wrap;gap:10px;flex-shrink:0}
 .ts-option-radio-fill{width:11px;height:11px;border-radius:50%;background:var(--f);
 transform:scale(0);transition:transform .15s}
 .ts-option.selected .ts-option-radio-fill{transform:scale(1)}
-.ts-option-label{font-size:11px;font-weight:700;color:var(--m2);flex-shrink:0;margin-top:2px;
+.ts-option-label{font-size:11px;font-weight:700;color:var(--m);flex-shrink:0;margin-top:2px;
 font-family:'DM Mono',monospace}
 .ts-option.selected .ts-option-label{color:var(--f)}
 .ts-option-text{font-size:14px;color:var(--t);line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
@@ -459,7 +459,7 @@ font-size:11px;align-items:center;border-bottom:1px solid var(--b)}
   .ts-topbar{gap:8px;padding:6px 10px;min-height:54px;flex-wrap:nowrap}
   .ts-brand,.ts-exam-name,.ts-timer-lbl{display:none}
   .ts-desktop-only{display:none !important}
-  .ts-timer{padding:6px 10px;gap:5px;min-width:0;border-radius:10px}
+  .ts-timer{padding:6px 10px;gap:5px;flex-shrink:0;white-space:nowrap;border-radius:10px}
   .ts-timer-icon{font-size:12px}
   .ts-timer-val{font-size:15px;letter-spacing:.5px}
   .ts-top-actions{gap:8px;margin-left:auto}
@@ -530,6 +530,17 @@ font-size:11px;align-items:center;border-bottom:1px solid var(--b)}
   .ts-lbl-short{display:inline}
   .ts-review-nav{padding:8px 0 calc(4px + env(safe-area-inset-bottom));flex-shrink:0}
 }
+
+@media(max-width:380px){
+  .ts-topbar{gap:6px;padding:6px 8px}
+  .ts-top-actions{gap:6px}
+  .ts-timer{padding:6px 8px}
+  .ts-timer-icon{display:none}
+  .ts-timer-val{font-size:14px;letter-spacing:0}
+  .ts-jump-topbar-btn{width:40px;padding:0;justify-content:center}   /* icon only — the header already shows "Q1 of 100" */
+  .ts-jump-topbar-count{display:none}
+}
+@media(max-width:340px){ .ts-topbar{flex-wrap:wrap} }               /* safety net: wrap instead of overlapping */
 
 /* ── MOBILE PALETTE DRAWER (bottom sheet) ── */
 .ts-drawer-overlay{
@@ -1168,9 +1179,15 @@ export default function TestScreen({
       apply(lo);
     };
 
-    // 0) natural size
+    // 0) natural size — and if there's room to spare, GROW the text (up to 120%) so a short
+    //    question fills the card and is easier to read instead of leaving an empty gap
     setVars(1, null, null);
-    if (fits()) { setFitState("ok"); return; }
+    if (fits()) {
+      setVars(1.2, null, null);
+      if (!fits()) squeeze(1, 1.2, (v) => setVars(v, null, null));
+      setFitState("ok");
+      return;
+    }
 
     // 1) text down to 86%
     setVars(0.86, null, null);
