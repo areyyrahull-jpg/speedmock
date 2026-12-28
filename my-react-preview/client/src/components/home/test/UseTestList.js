@@ -77,7 +77,16 @@ export function tierOptions(examIdOrCode, includeAll = true) {
 }
 
 // untagged (null) tests/questions apply to both levels
-const tierFilter = (tier) => `tier.is.null,tier.eq.${tier}`;
+// Also matches older spellings ("Tier-1", "Under Graduate" ...) so papers saved by
+// the extraction pipeline or an earlier admin build still show up.
+const TIER_VARIANTS = {
+  TIER_1: ["TIER_1", "Tier-1", "Tier_1", "Tier 1", "TIER-1", "tier_1", "tier 1", "1",
+           "UNDERGRADUATE", "Undergraduate", "Under Graduate", "Under-Graduate", "UG"],
+  TIER_2: ["TIER_2", "Tier-2", "Tier_2", "Tier 2", "TIER-2", "tier_2", "tier 2", "2",
+           "GRADUATE", "Graduate", "G"],
+};
+const tierFilter = (tier) =>
+  `tier.is.null,tier.in.(${(TIER_VARIANTS[tier] || [tier]).map(v => `"${v}"`).join(",")})`;
 
 export const SECTION_PALETTE = [
   "#d946ef", "#0ea5e9", "#f59e0b",
