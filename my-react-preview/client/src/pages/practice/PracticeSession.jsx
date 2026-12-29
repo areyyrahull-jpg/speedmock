@@ -3,7 +3,19 @@ import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, mem
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuestions, useLogAttempt, useBookmark } from "../../services/usePractice";
 import { usePqTheme, PqThemeToggle } from "../../services/usePqTheme";
+import { parseMedia, preloadMedia, MediaImg } from "../../services/media";
 import "./practice.css";
+
+// option text and/or picture
+const OptionBody = memo(function OptionBody({ value, onLoad }) {
+  const m = parseMedia(value);
+  return (
+    <span className="pq-option-body">
+      {m.text && <span>{m.text}</span>}
+      {m.image && <MediaImg src={m.image} kind="o" onLoad={onLoad} />}
+    </span>
+  );
+});
 
 const DIFFICULTY_LABEL = { easy: "Easy", medium: "Medium", hard: "Hard" };
 
@@ -129,6 +141,15 @@ export default function PracticeSession() {
   // ── Fit question + options (+ explanation) into ONE view ──
   // Shrinks the content (zoom) in small steps until it fits the card; never below ~65%.
   const currentId = current?.id;
+  // pictures change the height after they load → re-fit then
+  const [mediaTick, setMediaTick] = useState(0);
+  const onMediaLoad = useCallback(() => setMediaTick((t) => t + 1), []);
+  const qMedia = useMemo(() => parseMedia(current?.question_text), [current]);
+  // warm the cache for the next question
+  useEffect(() => {
+    const nx = questions[index + 1];
+    if (nx) preloadMedia([nx.question_text, ...nx.options]);
+  }, [questions, index]);
   useLayoutEffect(() => {
     const box = bodyRef.current;
     const inner = fitRef.current;
@@ -146,7 +167,7 @@ export default function PracticeSession() {
     const ro = new ResizeObserver(fit);
     ro.observe(box);
     return () => ro.disconnect();
-  }, [currentId, revealed, language, showSummary, loading]);
+  }, [currentId, revealed, language, showSummary, loading, mediaTick]);
 
   // If the app renders something above this page, shrink to the space that is left
   // so the page itself never scrolls.
@@ -323,7 +344,8 @@ export default function PracticeSession() {
                <div className="pq-fit" ref={fitRef}>
                 <div className="pq-question-text">
                   <span className="pq-question-num">Q{index + 1}<small>/{questions.length}</small></span>
-                  {current.question_text}
+                  {qMedia.text}
+                  {qMedia.image && <MediaImg src={qMedia.image} kind="q" onLoad={onMediaLoad} />}
                 </div>
 
                 <div className="pq-options" role="group" aria-label="Answer options">
@@ -337,7 +359,7 @@ export default function PracticeSession() {
                     return (
                       <button type="button" key={i} className={cls} onClick={() => handleSelect(i)}>
                         <span className="pq-option-letter">{String.fromCharCode(65 + i)}</span>
-                        <span>{opt}</span>
+                        <OptionBody value={opt} onLoad={onMediaLoad} />
                       </button>
                     );
                   })}
