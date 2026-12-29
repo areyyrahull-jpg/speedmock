@@ -17,6 +17,11 @@ const optionIndexFromRow = (q) => {
   return LETTER_TO_INDEX[letter] ?? 0;
 };
 
+const TEST_GROUPS = [
+  ["pyq", "PYQ papers"], ["mock", "Full mocks"], ["subject", "Subject-wise tests"], ["topic", "Topic-wise tests"],
+];
+const testKeyOf = (t) => (t ? `${t._type}:${t.id}` : "");
+
 const emptyOption = () => "";
 const emptyForm = () => ({
   examId:"", subjectId:"", topicId:"",
@@ -44,9 +49,13 @@ export default function AdminQuestions({ initialTest }) {
   const [subjectFilter, setSubjectFilter] = useState("");
   const [topicFilter, setTopicFilter]   = useState("");
   const [isPyqFilter, setIsPyqFilter]   = useState("");
+  // pick questions of ONE test:  "<type>:<id>"
+  const [testKey, setTestKey]           = useState(testKeyOf(initialTest));
+  const [testSearch, setTestSearch]     = useState("");
   const [search, setSearch]             = useState("");
   const [page, setPage]                 = useState(1);
 
+  const [serverOld, setServerOld] = useState(false); // backend ignored the test filter
   const [questions, setQuestions] = useState([]);
   const [total, setTotal]         = useState(0);
   const [loading, setLoading]     = useState(false);
@@ -62,7 +71,9 @@ export default function AdminQuestions({ initialTest }) {
   // load lookups
   useEffect(() => {
     apiFetch("/api/admin/exams").then(({data}) => { if(data.success) setExams(data.exams||[]); });
-    apiFetch("/api/admin/tests").then(({data}) => { if(data.success) setTests(data.tests||[]); });
+    apiFetch("/api/admin/tests")
+      .then(({data}) => { if(data.success) setTests(data.tests||[]); else show("Couldn't load the test list","error"); })
+      .catch(() => show("Couldn't load the test list","error"));
   }, []);
 
   useEffect(() => {
@@ -99,6 +110,13 @@ export default function AdminQuestions({ initialTest }) {
     setLoading(true);
     try {
       const params = new URLSearchParams({ page:String(page), limit:String(PAGE_SIZE) });
+      if (testKey) {
+        const [tType, ...rest] = testKey.split(":");
+        params.set("testType", tType);
+        params.set("testId", rest.join(":"));
+        params.set("limit", "500"); // a test is at most a couple of hundred questions — show them all, in paper order
+        params.set("page", "1");
+      }
       if (examFilter)    params.set("examId", examFilter);
       if (subjectFilter) params.set("subjectId", subjectFilter);
       if (topicFilter)   params.set("topicId", topicFilter);
@@ -106,20 +124,30 @@ export default function AdminQuestions({ initialTest }) {
       if (search)        params.set("search", search);
       const { ok, data } = await apiFetch(`/api/admin/questions?${params}`);
       if (!ok || !data.success) throw new Error(data.message);
-      setQuestions(data.questions||[]);
+      const list = data.questions||[];
+      setQuestions(list);
       setTotal(data.total||0);
+      // the updated server always adds question_order when a test is selected
+      setServerOld(!!testKey && list.length > 0 && list.every(q => q.question_order === undefined));
     } catch(err) { show(err.message||"Failed to load questions","error"); }
     finally { setLoading(false); }
-  }, [examFilter, subjectFilter, topicFilter, isPyqFilter, search, page, show]);
+  }, [examFilter, subjectFilter, topicFilter, isPyqFilter, testKey, search, page, show]);
 
   useEffect(() => { fetchQuestions(); }, [fetchQuestions]);
-  useEffect(() => { setPage(1); }, [examFilter, subjectFilter, topicFilter, isPyqFilter, search]);
+  useEffect(() => { setPage(1); }, [examFilter, subjectFilter, topicFilter, isPyqFilter, testKey, search]);
+
+  const selectedTest = tests.find(t => testKeyOf(t) === testKey) || (testKey && initialTest && testKeyOf(initialTest) === testKey ? initialTest : null);
+  const visibleTests = tests.filter(t =>
+    testKeyOf(t) === testKey ||
+    ((!examFilter || t.exam_id === examFilter) &&
+     (!testSearch.trim() || (t.test_name || "").toLowerCase().includes(testSearch.trim().toLowerCase())))
+  );
 
   const openCreate = () => {
     setEditing(null);
     setForm({ ...emptyForm(), examId: examFilter, subjectId: subjectFilter,
-      testId: initialTest?.id || "", testType: initialTest?._type || "",
-      tier: normalizeTier(initialTest?.tier) });
+      testId: selectedTest?.id || "", testType: selectedTest?._type || "",
+      tier: normalizeTier(selectedTest?.tier) });
     setFormError(null);
     setModalOpen(true);
   };
@@ -210,7 +238,7 @@ export default function AdminQuestions({ initialTest }) {
     }
   }, []);
 
-  const handleSave = async () => {
+  const handleSave = async (andNext = false) => {
     const cleanOptions = form.options.filter(o => o.trim());
     if (!form.examId)              return setFormError("Exam is required.");
     if (!form.subjectId)           return setFormError("Subject is required.");
@@ -245,7 +273,10 @@ export default function AdminQuestions({ initialTest }) {
 
       if (!ok||!data.success) throw new Error(data.message||"Failed to save");
       show(editing ? "Question updated" : "Question added","success");
-      setModalOpen(false);
+      // "Save & next": jump straight to the following question of the list
+      const idx = editing ? questions.findIndex(q => q.id === editing.id) : -1;
+      const next = andNext && idx >= 0 ? questions[idx + 1] : null;
+      if (next) openEdit(next); else setModalOpen(false);
       fetchQuestions();
     } catch(err) { setFormError(err.message); }
     finally { setSaving(false); }
@@ -271,9 +302,30 @@ export default function AdminQuestions({ initialTest }) {
     <>
       {/* FILTERS */}
       <div className="adm-toolbar">
-        <select className="adm-select" value={examFilter} onChange={e=>{setExamFilter(e.target.value);setSubjectFilter("");setTopicFilter("");}}>
+        <select className="adm-select" value={examFilter} onChange={e=>{setExamFilter(e.target.value);setSubjectFilter("");setTopicFilter("");setTestKey("");}}>
           <option value="">All Exams</option>
           {exams.map(e=><option key={e.id} value={e.id}>{e.exam_name}</option>)}
+        </select>
+        <input className="adm-search" style={{minWidth:130,maxWidth:170}} placeholder="Find test name…"
+          value={testSearch} onChange={e=>setTestSearch(e.target.value)} />
+        <select className="adm-select" style={{maxWidth:320,fontWeight:testKey?700:400}} value={testKey}
+          onChange={e=>{
+            const k = e.target.value; setTestKey(k);
+            const t = tests.find(x=>testKeyOf(x)===k);
+            if (t?.exam_id) { setExamFilter(t.exam_id); }
+            setSubjectFilter(""); setTopicFilter("");
+          }}>
+          <option value="">{tests.length ? `Choose a test (${visibleTests.length})…` : "Loading tests…"}</option>
+          {TEST_GROUPS.map(([type,label]) => {
+            const list = visibleTests.filter(t=>t._type===type);
+            return list.length ? (
+              <optgroup key={type} label={label}>
+                {list.map(t=><option key={testKeyOf(t)} value={testKeyOf(t)}>
+                  {t.test_name}{t.total_questions!=null ? ` · ${t.total_questions} Qs` : ""}
+                </option>)}
+              </optgroup>
+            ) : null;
+          })}
         </select>
         <select className="adm-select" value={subjectFilter} onChange={e=>{setSubjectFilter(e.target.value);setTopicFilter("");}}>
           <option value="">All Subjects</option>
@@ -292,6 +344,21 @@ export default function AdminQuestions({ initialTest }) {
         <button className="adm-btn adm-btn-primary" onClick={openCreate}>+ Add Question</button>
       </div>
 
+      {serverOld && (
+        <div style={{margin:"0 0 10px",padding:"10px 14px",borderRadius:10,background:"rgba(239,68,68,.1)",border:"1px solid rgba(239,68,68,.4)",fontSize:13}}>
+          ⚠️ The server ignored the test filter, so this is the full list. Deploy the new <code>admin.controllor.js</code> and
+          restart the Node server, then reload this page.
+        </div>
+      )}
+      {selectedTest && (
+        <div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap",margin:"0 0 10px",padding:"9px 14px",
+          borderRadius:10,background:"rgba(217,70,239,.08)",border:"1px solid rgba(217,70,239,.3)",fontSize:13}}>
+          <span>📄 Showing questions of <strong>{selectedTest.test_name}</strong> in paper order — click a row to edit it.</span>
+          <span className="adm-mono" style={{opacity:.8}}>{total} question{total===1?"":"s"}</span>
+          <button className="adm-btn adm-btn-ghost adm-btn-sm" style={{marginLeft:"auto"}} onClick={()=>setTestKey("")}>✕ Clear test</button>
+        </div>
+      )}
+
       <div className="adm-table-wrap">
         {loading ? <div className="adm-loading"><div className="adm-spinner"/>Loading...</div>
         : questions.length === 0 ? (
@@ -304,11 +371,12 @@ export default function AdminQuestions({ initialTest }) {
           <>
             <table className="adm-table">
               <thead>
-                <tr><th>Question</th><th>Subject</th><th>Difficulty</th><th>Correct</th><th>Type</th><th>Tier</th><th>Marks</th><th></th></tr>
+                <tr>{testKey && <th style={{width:46}}>#</th>}<th>Question</th><th>Subject</th><th>Difficulty</th><th>Correct</th><th>Type</th><th>Tier</th><th>Marks</th><th></th></tr>
               </thead>
               <tbody>
                 {questions.map(q=>(
                   <tr key={q.id} className="clickable" onClick={()=>openEdit(q)}>
+                    {testKey && <td className="adm-mono">{q.question_order ?? ""}</td>}
                     <td style={{maxWidth:320}}>
                       {q.image_url && <span style={{marginRight:6}}>🖼️</span>}
                       {q.question_text ? (q.question_text.length>70 ? q.question_text.slice(0,70)+"…" : q.question_text) : <em style={{color:"var(--m)"}}>(image only)</em>}
@@ -342,10 +410,19 @@ export default function AdminQuestions({ initialTest }) {
 
       {/* CREATE / EDIT MODAL */}
       <AdminModal open={modalOpen} onClose={()=>setModalOpen(false)} wide
-        title={editing ? `Edit Question` : "New Question"}
+        title={editing
+          ? (selectedTest && questions.findIndex(q=>q.id===editing.id) >= 0
+              ? `Edit Question ${editing.question_order ?? questions.findIndex(q=>q.id===editing.id)+1} of ${total}`
+              : "Edit Question")
+          : "New Question"}
         footer={<>
           <button className="adm-btn adm-btn-ghost" onClick={()=>setModalOpen(false)}>Cancel</button>
-          <button className="adm-btn adm-btn-primary" onClick={handleSave} disabled={saving}>
+          {editing && questions.findIndex(q=>q.id===editing.id) >= 0 && questions.findIndex(q=>q.id===editing.id) < questions.length-1 && (
+            <button className="adm-btn adm-btn-ghost" onClick={()=>handleSave(true)} disabled={saving}>
+              {saving?"Saving...":"Save & next →"}
+            </button>
+          )}
+          <button className="adm-btn adm-btn-primary" onClick={()=>handleSave(false)} disabled={saving}>
             {saving?"Saving...":editing?"Save Changes":"Add Question"}
           </button>
         </>}>
