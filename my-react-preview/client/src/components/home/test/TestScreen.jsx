@@ -1,6 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from "react";
 import { useBookmark } from "../../../services/usePractice";
 import { useTheme } from "../../../context/ThemeContext";
+import { parseMedia, ikUrl } from "../../../services/media";
 
 /* ════════════════════════════════════════════════════════════════
    CSS
@@ -178,7 +179,9 @@ animation:ts-rise .3s ease both;flex-wrap:wrap;gap:10px;flex-shrink:0}
 .ts-q-image-wrap{width:100%;text-align:center;margin-bottom:8px}
 
 /* option image */
-.ts-option-img-wrap img{max-height:180px}
+.ts-option-img-wrap img{max-height:clamp(60px,18vh,180px);width:auto;object-fit:contain}
+.ts-option-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.ts-q-image-wrap img{max-height:clamp(120px,34vh,360px);object-fit:contain}
 
 /* ── LIGHTBOX (zoom modal) ── */
 .ts-lightbox-overlay{
@@ -697,20 +700,10 @@ function buildDemoQuestions() {
      cfImage(question.imageUrl, { width: 900 })
      cfImage(option.imageUrl, { width: 400 })
 ════════════════════════════════════════════════════════════════ */
-const CF_IMAGE_BASE = ""; // e.g. "https://cdn.speedmock.in" — leave empty to use raw urls
-
+// Images now come from ImageKit (see services/media.jsx). Kept under the old name so
+// existing imports of cfImage keep working.
 export function cfImage(path, { width, quality = 80 } = {}) {
-  if (!path) return "";
-  // absolute URLs (e.g. already-hosted) pass through untouched
-  if (/^https?:\/\//.test(path) && !CF_IMAGE_BASE) return path;
-
-  const base = CF_IMAGE_BASE || "";
-  const params = [];
-  if (width) params.push(`width=${width}`);
-  params.push(`quality=${quality}`, "format=auto");
-
-  // Cloudflare Image Resizing URL pattern: /cdn-cgl/image/<options>/<path>
-  return `${base}/cdn-cgl/image/${params.join(",")}/${path.replace(/^\//, "")}`;
+  return ikUrl(path, { w: width, q: quality });
 }
 
 /* ════════════════════════════════════════════════════════════════
@@ -784,12 +777,15 @@ function Lightbox({ src, onClose }) {
      { text: "...", imageUrl: "..." }         → both (caption + image)
 ════════════════════════════════════════════════════════════════ */
 function QuestionContent({ question, onZoom }) {
+  // an ImageKit link pasted into the question text is shown as a picture
+  const m = parseMedia(question.text);
+  const img = question.imageUrl || m.image;
   return (
     <>
-      {question.text && <div className="ts-q-text">{String(question.text).trim()}</div>}
-      {question.imageUrl && (
+      {m.text && <div className="ts-q-text">{m.text}</div>}
+      {img && (
         <div className="ts-q-image-wrap">
-          <SmartImage src={question.imageUrl} alt={`Question ${question.number}`} width={900} onZoom={onZoom} />
+          <SmartImage src={img} alt={`Question ${question.number}`} width={900} onZoom={onZoom} />
         </div>
       )}
     </>
@@ -807,22 +803,21 @@ function QuestionContent({ question, onZoom }) {
 ════════════════════════════════════════════════════════════════ */
 function OptionContent({ option, onZoom }) {
   // legacy: option is a plain string
-  if (typeof option === "string") {
-    return <div className="ts-option-text">{String(option).trim()}</div>;
-  }
+  const m = parseMedia(typeof option === "string" ? option : option?.text);
+  const img = (typeof option === "object" && option?.imageUrl) || m.image;
   return (
-    <>
-      {option.text && <div className="ts-option-text">{String(option.text).trim()}</div>}
-      {option.imageUrl && (
+    <div className="ts-option-body">
+      {m.text && <div className="ts-option-text">{m.text}</div>}
+      {img && (
         <SmartImage
-          src={option.imageUrl}
+          src={img}
           alt="Option"
           width={400}
           onZoom={onZoom}
           className="ts-option-img-wrap"
         />
       )}
-    </>
+    </div>
   );
 }
 
