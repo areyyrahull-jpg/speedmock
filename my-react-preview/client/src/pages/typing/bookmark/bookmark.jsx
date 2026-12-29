@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useCallback, useRef, memo } from "react";
 import { useNavigate } from "react-router-dom";
 import { supabase } from "../../../services/supabaseClient";
 import { useAuth } from "../../../context/AuthContext";
+import { parseMedia, MediaImg } from "../../../services/media";
 import { useExam } from "../../../context/ExamContext"; // same context the dashboard navbar sets
 import "./../../../styles/themetoggle.css";
 import "./bookmarks.css";
@@ -150,7 +151,7 @@ const BookmarkCard = memo(function BookmarkCard({ q, onOpen, onRemove }) {
   return (
     <div className={`bp-card ${q.source}`}>
       <button type="button" className="bp-card-main" onClick={() => onOpen(q.key)}>
-        <p className="bp-card-text">{q.text}</p>
+        <p className="bp-card-text">{parseMedia(q.text).text || "🖼 Image question"}</p>
         <Tags q={q} />
       </button>
       <button type="button" className="bp-remove" onClick={() => onRemove(q)} aria-label="Remove bookmark" title="Remove bookmark">✕</button>
@@ -222,7 +223,10 @@ const QuestionViewer = memo(function QuestionViewer({ question, index, total, on
             <h3 className="bp-modal-subject-name">{question.subject}</h3>
           </div>
 
-          <p className="bp-modal-question">{question.text}</p>
+          <p className="bp-modal-question">
+            {parseMedia(question.text).text}
+            {parseMedia(question.text).image && <MediaImg src={parseMedia(question.text).image} kind="q" />}
+          </p>
           <Tags q={question} />
 
           {hasQuiz ? (
@@ -243,7 +247,10 @@ const QuestionViewer = memo(function QuestionViewer({ question, index, total, on
                       className={`bp-option ${revealed ? "revealed" : ""} ${state}`}
                     >
                       <span className="bp-option-letter">{String.fromCharCode(65 + i)}.</span>
-                      <span>{opt}</span>
+                      <span className="pq-option-body">
+                        {parseMedia(opt).text && <span>{parseMedia(opt).text}</span>}
+                        {parseMedia(opt).image && <MediaImg src={parseMedia(opt).image} kind="o" />}
+                      </span>
                     </button>
                   );
                 })}
