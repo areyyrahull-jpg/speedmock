@@ -175,13 +175,16 @@ animation:ts-rise .3s ease both;flex-wrap:wrap;gap:10px;flex-shrink:0}
 .ts-img-wrap:hover .ts-img-zoom-hint{opacity:1}
 
 /* question image — slightly larger */
-.ts-q-image-wrap img{width:auto;max-width:100%;margin:0 auto;display:block}
+/* pictures use the WHOLE width of the card (small source images are scaled up, never left tiny) */
+.ts-q-image-wrap .ts-img-wrap{display:block;width:100%;max-width:900px;margin:0 auto}
+.ts-q-image-wrap img{width:100%;height:auto;margin:0 auto;display:block}
 .ts-q-image-wrap{width:100%;text-align:center;margin-bottom:8px}
 
 /* option image */
-.ts-option-img-wrap img{max-height:clamp(60px,18vh,180px);width:auto;object-fit:contain}
-.ts-option-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;align-items:flex-start}
-.ts-q-image-wrap img{max-height:clamp(120px,34vh,360px);object-fit:contain}
+.ts-option-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;align-items:stretch}
+.ts-option-img-wrap{display:block;width:100%;background:#fff}
+.ts-option-img-wrap img{width:100%;height:auto;max-height:clamp(70px,22vh,220px);object-fit:contain;object-position:left center}
+.ts-q-image-wrap img{max-height:clamp(140px,42vh,440px);object-fit:contain}
 
 /* ── LIGHTBOX (zoom modal) ── */
 .ts-lightbox-overlay{
@@ -518,15 +521,15 @@ font-size:11px;align-items:center;border-bottom:1px solid var(--b)}
   .ts-main-live .ts-option{padding:calc(9px * var(--fs,1)) 12px;gap:calc(10px * var(--fs,1));transition:border-color .15s,background .15s}
   .ts-main-live .ts-option-text{font-size:calc(13.5px * var(--fs,1));line-height:1.4}
   .ts-main-live .ts-option-radio{width:calc(20px * var(--fs,1));height:calc(20px * var(--fs,1))}
-  .ts-main-live .ts-q-image-wrap img{max-height:var(--q-cap,none)}
-  .ts-main-live .ts-option-img-wrap img{max-height:var(--o-cap,none)}
+  .ts-main-live .ts-q-image-wrap img{max-height:var(--q-cap,40dvh)}
+  .ts-main-live .ts-option-img-wrap img{max-height:var(--o-cap,15dvh)}
   .ts-main-live .ts-q-more{display:flex;position:sticky;bottom:0;left:0;right:0;margin-top:-38px;flex-shrink:0}
   .ts-options{gap:6px}
   .ts-option{padding:9px 12px;gap:10px}
   .ts-option-radio{width:20px;height:20px}
   .ts-option-radio-fill{width:10px;height:10px}
   .ts-option-text{font-size:13.5px;line-height:1.5}
-  .ts-option-img-wrap img{max-height:110px}
+  .ts-option-img-wrap img{max-height:clamp(60px,14vh,130px)}
 
   /* action bar: ONE row, always on screen */
   .ts-actions{
@@ -1159,7 +1162,9 @@ export default function TestScreen({
     const setVars = (fs, qCap, oCap) => {
       box.style.setProperty("--fs", String(fs));
       box.style.setProperty("--q-cap", qCap == null ? "none" : `${Math.max(40, Math.round(qCap))}px`);
-      box.style.setProperty("--o-cap", oCap == null ? "none" : `${Math.max(32, Math.round(oCap))}px`);
+      // option pictures never take more than ~17% of the card each, so the QUESTION picture keeps the room
+      const oDefault = Math.max(48, Math.round(box.clientHeight * 0.17));
+      box.style.setProperty("--o-cap", `${oCap == null ? oDefault : Math.max(32, Math.round(oCap))}px`);
     };
     const clearVars = () => ["--fs", "--q-cap", "--o-cap"].forEach((v) => box.style.removeProperty(v));
 
