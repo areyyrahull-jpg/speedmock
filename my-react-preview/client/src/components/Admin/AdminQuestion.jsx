@@ -56,6 +56,7 @@ export default function AdminQuestions({ initialTest }) {
   const [page, setPage]                 = useState(1);
 
   const [serverOld, setServerOld] = useState(false); // backend ignored the test filter
+  const [linkInfo, setLinkInfo] = useState(null);      // { linked, missing } for the selected test
   const [questions, setQuestions] = useState([]);
   const [total, setTotal]         = useState(0);
   const [loading, setLoading]     = useState(false);
@@ -72,7 +73,12 @@ export default function AdminQuestions({ initialTest }) {
   useEffect(() => {
     apiFetch("/api/admin/exams").then(({data}) => { if(data.success) setExams(data.exams||[]); });
     apiFetch("/api/admin/tests")
-      .then(({data}) => { if(data.success) setTests(data.tests||[]); else show("Couldn't load the test list","error"); })
+      .then(({data}) => {
+        if(data.success) {
+          setTests(data.tests||[]);
+          if (data.warnings?.length) show(`Some tests couldn't be loaded: ${data.warnings[0]}`,"error");
+        } else show("Couldn't load the test list","error");
+      })
       .catch(() => show("Couldn't load the test list","error"));
   }, []);
 
@@ -127,6 +133,7 @@ export default function AdminQuestions({ initialTest }) {
       const list = data.questions||[];
       setQuestions(list);
       setTotal(data.total||0);
+      setLinkInfo(testKey && data.linked != null ? { linked: data.linked, missing: data.missing || 0 } : null);
       // the updated server always adds question_order when a test is selected
       setServerOld(!!testKey && list.length > 0 && list.every(q => q.question_order === undefined));
     } catch(err) { show(err.message||"Failed to load questions","error"); }
@@ -137,6 +144,12 @@ export default function AdminQuestions({ initialTest }) {
   useEffect(() => { setPage(1); }, [examFilter, subjectFilter, topicFilter, isPyqFilter, testKey, search]);
 
   const selectedTest = tests.find(t => testKeyOf(t) === testKey) || (testKey && initialTest && testKeyOf(initialTest) === testKey ? initialTest : null);
+  const pickTest = (k) => {
+    setTestKey(k);
+    const t = tests.find(x=>testKeyOf(x)===k);
+    if (t?.exam_id) setExamFilter(t.exam_id);
+    setSubjectFilter(""); setTopicFilter("");
+  };
   const visibleTests = tests.filter(t =>
     testKeyOf(t) === testKey ||
     ((!examFilter || t.exam_id === examFilter) &&
@@ -239,11 +252,21 @@ export default function AdminQuestions({ initialTest }) {
   }, []);
 
   const handleSave = async (andNext = false) => {
-    const cleanOptions = form.options.filter(o => o.trim());
+    // Keep A/B/C/D exactly where they are. An option counts if it has English text,
+    // Hindi text OR an image (filtering on English text alone used to drop Hindi-only and
+    // image-only options and shift the rest up, breaking the correct answer).
+    const slots = [0,1,2,3].map(i => {
+      const text   = (form.options[i]      || "").trim();
+      const textHi = (form.optionsHi[i]    || "").trim();
+      const image  = (form.optionImages[i] || "").trim();
+      return (text || textHi || image) ? { text: text || undefined, textHi: textHi || undefined, imageUrl: image || undefined } : null;
+    });
+    const filled = slots.filter(Boolean).length;
     if (!form.examId)              return setFormError("Exam is required.");
     if (!form.subjectId)           return setFormError("Subject is required.");
-    if (cleanOptions.length < 2)   return setFormError("At least 2 options required.");
-    if (!form.text && !form.imageUrl) return setFormError("Question text or image URL required.");
+    if (filled < 2)                return setFormError("At least 2 options required (text, Hindi text or image).");
+    if (!slots[Number(form.correctAnswer)]) return setFormError("The correct answer points to an empty option — pick a filled option.");
+    if (!form.text && !form.textHi && !form.imageUrl) return setFormError("Question text (English or Hindi) or image URL required.");
 
     setSaving(true); setFormError(null);
     try {
@@ -251,11 +274,7 @@ export default function AdminQuestions({ initialTest }) {
         examId: form.examId, subjectId: form.subjectId, topicId: form.topicId||undefined,
         text: form.text||undefined, textHi: form.textHi||undefined,
         imageUrl: form.imageUrl||undefined,
-        options: cleanOptions.map((o, i) => ({
-          text: o,
-          textHi: form.optionsHi[i]||undefined,
-          imageUrl: form.optionImages[i]||undefined,
-        })),
+        options: slots,
         correctAnswer: Number(form.correctAnswer),
         explanation: form.explanation||undefined,
         explanationHi: form.explanationHi||undefined,
@@ -309,12 +328,7 @@ export default function AdminQuestions({ initialTest }) {
         <input className="adm-search" style={{minWidth:130,maxWidth:170}} placeholder="Find test name…"
           value={testSearch} onChange={e=>setTestSearch(e.target.value)} />
         <select className="adm-select" style={{maxWidth:320,fontWeight:testKey?700:400}} value={testKey}
-          onChange={e=>{
-            const k = e.target.value; setTestKey(k);
-            const t = tests.find(x=>testKeyOf(x)===k);
-            if (t?.exam_id) { setExamFilter(t.exam_id); }
-            setSubjectFilter(""); setTopicFilter("");
-          }}>
+          onChange={e=>pickTest(e.target.value)}>
           <option value="">{tests.length ? `Choose a test (${visibleTests.length})…` : "Loading tests…"}</option>
           {TEST_GROUPS.map(([type,label]) => {
             const list = visibleTests.filter(t=>t._type===type);
@@ -344,10 +358,44 @@ export default function AdminQuestions({ initialTest }) {
         <button className="adm-btn adm-btn-primary" onClick={openCreate}>+ Add Question</button>
       </div>
 
+      {/* PAPER LIST — every paper of the chosen exam, click one to see its questions */}
+      {!testKey && (
+        <div style={{margin:"0 0 12px",border:"1px solid var(--b)",borderRadius:12,background:"var(--bg2)",overflow:"hidden"}}>
+          <div style={{padding:"9px 14px",fontSize:12,color:"var(--m)",borderBottom:"1px solid var(--b)",display:"flex",gap:10,flexWrap:"wrap"}}>
+            <strong style={{color:"var(--t)"}}>
+              {examFilter ? `${visibleTests.length} paper${visibleTests.length===1?"":"s"} for this exam` : `${visibleTests.length} papers (choose an exam to narrow)`}
+            </strong>
+            <span>· {tests.length} tests loaded in total
+              ({TEST_GROUPS.map(([t,l])=>`${tests.filter(x=>x._type===t).length} ${l.toLowerCase()}`).join(", ")})</span>
+          </div>
+          <div style={{maxHeight:240,overflowY:"auto"}}>
+            {visibleTests.length === 0 ? (
+              <div style={{padding:16,fontSize:13,color:"var(--m)"}}>No papers found{examFilter ? " for this exam" : ""}.</div>
+            ) : visibleTests.map(t => (
+              <button key={testKeyOf(t)} type="button" onClick={()=>pickTest(testKeyOf(t))}
+                style={{display:"flex",alignItems:"center",gap:10,width:"100%",textAlign:"left",padding:"9px 14px",
+                  background:"transparent",border:"none",borderBottom:"1px solid var(--b)",color:"var(--t)",cursor:"pointer",fontSize:13}}>
+                <span className="adm-badge grey" style={{flexShrink:0}}>{TEST_GROUPS.find(g=>g[0]===t._type)?.[1] || t._type}</span>
+                <span style={{flex:1,minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{t.test_name}</span>
+                <TierBadge tier={t.tier} kind={tierKind(exams, t.exam_id)}/>
+                <span className="adm-mono" style={{opacity:.7,flexShrink:0}}>{t.total_questions ?? "?"} Qs</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {serverOld && (
         <div style={{margin:"0 0 10px",padding:"10px 14px",borderRadius:10,background:"rgba(239,68,68,.1)",border:"1px solid rgba(239,68,68,.4)",fontSize:13}}>
           ⚠️ The server ignored the test filter, so this is the full list. Deploy the new <code>admin.controllor.js</code> and
           restart the Node server, then reload this page.
+        </div>
+      )}
+      {selectedTest && linkInfo && (linkInfo.missing > 0 || (selectedTest.total_questions != null && linkInfo.linked !== Number(selectedTest.total_questions))) && (
+        <div style={{margin:"0 0 10px",padding:"10px 14px",borderRadius:10,background:"rgba(245,158,11,.1)",border:"1px solid rgba(245,158,11,.4)",fontSize:13}}>
+          ⚠️ This test is set to <strong>{selectedTest.total_questions}</strong> questions but only <strong>{linkInfo.linked}</strong> are linked to it
+          {linkInfo.missing > 0 && <> ({linkInfo.missing} linked row{linkInfo.missing===1?"":"s"} point to questions that no longer exist)</>}.
+          Missing ones were never linked to this test — add them with “+ Add Question” (it links to this test) or re-run the import.
         </div>
       )}
       {selectedTest && (
@@ -371,7 +419,7 @@ export default function AdminQuestions({ initialTest }) {
           <>
             <table className="adm-table">
               <thead>
-                <tr>{testKey && <th style={{width:46}}>#</th>}<th>Question</th><th>Subject</th><th>Difficulty</th><th>Correct</th><th>Type</th><th>Tier</th><th>Marks</th><th></th></tr>
+                <tr>{testKey && <th style={{width:46}}>#</th>}<th>Question</th><th>Opts</th><th>Subject</th><th>Difficulty</th><th>Correct</th><th>Type</th><th>Tier</th><th>Marks</th><th></th></tr>
               </thead>
               <tbody>
                 {questions.map(q=>(
@@ -379,7 +427,17 @@ export default function AdminQuestions({ initialTest }) {
                     {testKey && <td className="adm-mono">{q.question_order ?? ""}</td>}
                     <td style={{maxWidth:320}}>
                       {q.image_url && <span style={{marginRight:6}}>🖼️</span>}
-                      {q.question_text ? (q.question_text.length>70 ? q.question_text.slice(0,70)+"…" : q.question_text) : <em style={{color:"var(--m)"}}>(image only)</em>}
+                      {(() => {
+                        const t = q.question_text || q.question_text_hi || "";
+                        return t ? (t.length>70 ? t.slice(0,70)+"…" : t)
+                                 : <em style={{color:"var(--m)"}}>{q.image_url ? "(image only)" : "(no question text)"}</em>;
+                      })()}
+                    </td>
+                    <td>
+                      {(() => {
+                        const n = ["a","b","c","d"].filter(l => q[`option_${l}`] || q[`option_${l}_hi`] || q[`option_${l}_image`]).length;
+                        return <span className={`adm-badge ${n===4?"green":n>=2?"amber":"grey"}`} title="options filled (text, Hindi or image)">{n}/4</span>;
+                      })()}
                     </td>
                     <td className="adm-mono" style={{fontSize:11}}>{q.subject_id}</td>
                     <td><span className={`adm-badge ${q.difficulty==="EASY"?"green":q.difficulty==="HARD"?"amber":"grey"}`}>{q.difficulty}</span></td>
