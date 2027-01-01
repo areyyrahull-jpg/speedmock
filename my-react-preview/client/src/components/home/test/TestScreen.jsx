@@ -503,8 +503,9 @@ font-size:11px;align-items:center;border-bottom:1px solid var(--b)}
      visible at once. Only an extreme case (e.g. a huge reading passage) falls back
      to scrolling, with a "scroll" hint. */
   .ts-main-live .ts-q-card{flex:1;min-height:0;display:flex;flex-direction:column}
-  .ts-main-live .ts-fit-box{flex:1;min-height:0;overflow:hidden;position:relative}
-  .ts-main-live .ts-fit-box[data-fit="overflow"]{overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+  /* ALWAYS scrollable, so nothing can ever be clipped. Short questions still fit without
+     scrolling (the script only shrinks a little); long ones simply scroll inside this box. */
+  .ts-main-live .ts-fit-box{flex:1;min-height:0;overflow-x:hidden;overflow-y:auto;position:relative;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
   .ts-main-live .ts-fit-content{display:flex;flex-direction:column;min-height:100%}
   .ts-main-live .ts-q-pane{flex:0 0 auto}
   .ts-q-text{font-size:14px;line-height:1.65;margin-bottom:8px}
@@ -1143,8 +1144,9 @@ export default function TestScreen({
   /* ── FIT TO SCREEN (phones, live test) ─────────────────────────────────
      Measures the room available for the question + options and shrinks just enough
      that everything is visible with no scrolling:
-       1) text 100% → 86%   2) pictures down to 30%   3) text 86% → 78%
-     If even that can't fit (a huge reading passage), the box scrolls and a hint shows. */
+       1) text 100% → 92%   2) pictures down to 55%
+     Anything longer than that scrolls inside the card (with a "scroll" hint) — short
+     questions stay static, long ones are never cut off. */
   const fitBoxRef = useRef(null);
   const fitContentRef = useRef(null);
   const [fitState, setFitState] = useState("ok");   // "ok" | "overflow"
@@ -1177,7 +1179,7 @@ export default function TestScreen({
     };
 
     // 0) natural size — and if there's room to spare, GROW the text (up to 120%) so a short
-    //    question fills the card and is easier to read instead of leaving an empty gap
+    //    question fills the card and stays static instead of leaving an empty gap
     setVars(1, null, null);
     if (fits()) {
       setVars(1.2, null, null);
@@ -1186,28 +1188,25 @@ export default function TestScreen({
       return;
     }
 
-    // 1) text down to 86%
-    setVars(0.86, null, null);
-    if (fits()) { squeeze(0.86, 1, (v) => setVars(v, null, null)); setFitState("ok"); return; }
+    // 1) a LITTLE smaller text (never below 92% — readability beats squeezing)
+    setVars(0.92, null, null);
+    if (fits()) { squeeze(0.92, 1, (v) => setVars(v, null, null)); setFitState("ok"); return; }
 
-    // 2) pictures (measured at 86% text), down to 30%
+    // 2) pictures down to 55% of their natural height (measured at 92% text)
     const qImg = box.querySelector(".ts-q-image-wrap img");
     const oImgs = Array.from(box.querySelectorAll(".ts-option-img-wrap img"));
     const qH = qImg ? qImg.getBoundingClientRect().height : 0;
     const oH = oImgs.reduce((m, el) => Math.max(m, el.getBoundingClientRect().height), 0);
-    const imgs = (k) => setVars(0.86, qH ? qH * k : null, oH ? oH * k : null);
+    const imgs = (k) => setVars(0.92, qH ? qH * k : null, oH ? oH * k : null);
     if (qH || oH) {
-      imgs(0.3);
-      if (fits()) { squeeze(0.3, 1, imgs); setFitState("ok"); return; }
+      imgs(0.55);
+      if (fits()) { squeeze(0.55, 1, imgs); setFitState("ok"); return; }
     }
 
-    // 3) text down to 78% (pictures at 30%)
-    const tight = (v) => setVars(v, qH ? qH * 0.3 : null, oH ? oH * 0.3 : null);
-    tight(0.78);
-    if (fits()) { squeeze(0.78, 0.86, tight); setFitState("ok"); return; }
-
-    // 4) extreme case — keep it readable and let the box scroll
-    setVars(0.86, qH ? qH * 0.5 : null, oH ? oH * 0.5 : null);
+    // 3) long question / passage: stop squeezing and let the box SCROLL (nothing is cut off).
+    //    One huge picture may not swallow the whole screen — cap it so the text stays reachable.
+    const room = box.clientHeight;
+    setVars(0.95, qH ? Math.min(qH, room * 0.6) : null, oH ? Math.min(oH, room * 0.35) : null);
     setFitState("overflow");
   }, [isReview]);
 
