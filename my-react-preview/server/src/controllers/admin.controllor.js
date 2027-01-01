@@ -32,6 +32,12 @@ const normalizeTier = (v) => {
 };
 
 // Build bilingual options array from flat columns for the frontend
+// text of an option whether it arrives as a string or { text, textHi, imageUrl }
+const optText = (o) => (typeof o === 'string' ? o : (o?.text || o?.textHi || null)) || null;
+
+// English text of one option slot (string or object); never returns an object
+const optEn = (o) => (typeof o === 'string' ? o : o?.text) || null;
+
 const rowToOptions = (q) => [
   { text: q.option_a, textHi: q.option_a_hi, imageUrl: q.option_a_image },
   { text: q.option_b, textHi: q.option_b_hi, imageUrl: q.option_b_image },
@@ -157,6 +163,7 @@ const listTests = async (req, res) => {
       topic_wise_tests:   [{ col: 'created_at', asc: false }],
     };
 
+    const warnings = [];
     const runQuery = async (table, category) => {
       if (testType && testType !== category) return [];
       let q = supabase.from(table).select('*');
@@ -165,7 +172,8 @@ const listTests = async (req, res) => {
       });
       if (examId) q = q.eq('exam_id', examId);
       if (search) q = q.ilike('test_name', `%${search}%`);
-      const { data } = await q.limit(100);
+      const { data, error } = await q.limit(1000);
+      if (error) { console.error('[listTests]', table, error.message); warnings.push(`${table}: ${error.message}`); }
       return (data || []).map(r => ({ ...r, _type: category, _table: table }));
     };
 
@@ -183,7 +191,7 @@ const listTests = async (req, res) => {
     const all = [...pyq, ...full, ...subject, ...topic]
       .sort((a, b) => dateOf(b) - dateOf(a));
 
-    res.json({ success: true, tests: all });
+    res.json({ success: true, tests: all, warnings });
   } catch (err) {
     
     res.status(500).json({ success: false, message: 'Failed to load tests.' });
@@ -431,9 +439,8 @@ const generateTestBatches = async (req, res) => {
 // ─────────────────────────────────────────────────────────
 const listQuestions = async (req, res) => {
   try {
-    const { examId, subjectId, topicId, isPyq, search, page = 1, limit = 50 } = req.query;
-    let query = supabase.from('questions')
-      .select(`id, exam_id, subject_id, topic_id,
+    const { examId, subjectId, topicId, isPyq, search, testId, testType, page = 1, limit = 50 } = req.query;
+    const COLS = `id, exam_id, subject_id, topic_id,
         question_text, question_text_hi, question_type, image_url,
         option_a, option_b, option_c, option_d,
         option_a_hi, option_b_hi, option_c_hi, option_d_hi,
@@ -441,14 +448,56 @@ const listQuestions = async (req, res) => {
         correct_option, correct_answer,
         explanation, explanation_hi,
         difficulty, is_pyq, pyq_year, pyq_exam_date,
-        marks, negative_marking, status, tier`, { count: 'exact' })
-      .order('created_at', { ascending: false });
+        marks, negative_marking, status, tier`;
 
-    if (examId)    query = query.eq('exam_id', examId);
-    if (subjectId) query = query.eq('subject_id', subjectId);
-    if (topicId)   query = query.eq('topic_id', topicId);
-    if (isPyq !== undefined) query = query.eq('is_pyq', isPyq === 'true');
-    if (search)    query = query.ilike('question_text', `%${search}%`);
+    const applyFilters = (q) => {
+      if (examId)    q = q.eq('exam_id', examId);
+      if (subjectId) q = q.eq('subject_id', subjectId);
+      if (topicId)   q = q.eq('topic_id', topicId);
+      if (isPyq !== undefined) q = q.eq('is_pyq', isPyq === 'true');
+      if (search)    q = q.ilike('question_text', `%${search}%`);
+      return q;
+    };
+
+    // ── one specific test: its questions, in paper order ──
+    if (testId && testType) {
+      const junctionMap = { pyq: 'pyq_test_questions', mock: 'full_test_questions', subject: 'subject_wise_test_questions', topic: 'topic_wise_test_questions' };
+      const fkMap = { pyq: 'pyq_test_id', mock: 'full_test_id', subject: 'subject_wise_test_id', topic: 'topic_wise_test_id' };
+      const jTable = junctionMap[testType];
+      if (!jTable) return res.status(400).json({ success: false, message: `Unknown testType: ${testType}` });
+
+      const { data: links, error: linkErr } = await supabase
+        .from(jTable).select('question_id, question_order')
+        .eq(fkMap[testType], testId)
+        .order('question_order', { ascending: true })
+        .limit(1000);
+      if (linkErr) throw linkErr;
+
+      const orderById = new Map((links || []).map(l => [l.question_id, l.question_order]));
+      const ids = [...orderById.keys()];
+      if (!ids.length) return res.json({ success: true, questions: [], total: 0 });
+
+      // chunked so the URL never gets too long
+      // The test itself defines the set: exam / subject / topic / PYQ filters are NOT applied here
+      // (a question linked to a paper must show even if its own exam/subject tag differs). Search still works.
+      const rows = [];
+      for (let i = 0; i < ids.length; i += 120) {
+        let q = supabase.from('questions').select(COLS).in('id', ids.slice(i, i + 120));
+        if (search) q = q.ilike('question_text', `%${search}%`);
+        const { data, error } = await q;
+        if (error) throw error;
+        rows.push(...(data || []));
+      }
+      rows.sort((a, b) => (orderById.get(a.id) ?? 1e9) - (orderById.get(b.id) ?? 1e9));
+      const from = (Number(page) - 1) * Number(limit);
+      const slice = rows.slice(from, from + Number(limit)).map(r => ({ ...shapeQuestion(r), question_order: orderById.get(r.id) ?? null }));
+      return res.json({ success: true, questions: slice, total: rows.length,
+        linked: ids.length, missing: search ? 0 : Math.max(0, ids.length - rows.length) });
+    }
+
+    // ── normal listing ──
+    let query = applyFilters(supabase.from('questions').select(COLS, { count: 'exact' }))
+      .order('created_at', { ascending: false });
 
     const from = (Number(page) - 1) * Number(limit);
     query = query.range(from, from + Number(limit) - 1);
@@ -458,7 +507,7 @@ const listQuestions = async (req, res) => {
 
     res.json({ success: true, questions: (data || []).map(shapeQuestion), total: count ?? 0 });
   } catch (err) {
-    
+
     res.status(500).json({ success: false, message: 'Failed to load questions.' });
   }
 };
@@ -476,7 +525,8 @@ const createQuestion = async (req, res) => {
     } = req.body;
 
     if (!examId || !subjectId) return res.status(400).json({ success: false, message: 'examId and subjectId are required.' });
-    if (!Array.isArray(options) || options.length < 2) return res.status(400).json({ success: false, message: 'At least 2 options required.' });
+    if (!Array.isArray(options) || options.filter(o => o && (typeof o === 'string' ? o.trim() : (o.text || o.textHi || o.imageUrl))).length < 2)
+      return res.status(400).json({ success: false, message: 'At least 2 options required.' });
     if (correctAnswer === undefined) return res.status(400).json({ success: false, message: 'correctAnswer is required.' });
     if (!text && !imageUrl) return res.status(400).json({ success: false, message: 'question_text or imageUrl is required.' });
 
@@ -486,10 +536,10 @@ const createQuestion = async (req, res) => {
       question_text_hi: textHi || null,
       question_type: questionType || null,
       image_url: imageUrl || null,
-      option_a: options[0]?.text || options[0] || null,
-      option_b: options[1]?.text || options[1] || null,
-      option_c: options[2]?.text || options[2] || null,
-      option_d: options[3]?.text || options[3] || null,
+      option_a: optEn(options[0]),
+      option_b: optEn(options[1]),
+      option_c: optEn(options[2]),
+      option_d: optEn(options[3]),
       option_a_hi: options[0]?.textHi || null,
       option_b_hi: options[1]?.textHi || null,
       option_c_hi: options[2]?.textHi || null,
@@ -499,7 +549,7 @@ const createQuestion = async (req, res) => {
       option_c_image: options[2]?.imageUrl || null,
       option_d_image: options[3]?.imageUrl || null,
       correct_option: idxToOption(Number(correctAnswer)),
-      correct_answer: options[Number(correctAnswer)]?.text || options[Number(correctAnswer)] || null,
+      correct_answer: optText(options[Number(correctAnswer)]),
       explanation: explanation || null,
       explanation_hi: explanationHi || null,
       difficulty: difficulty.toUpperCase(),
@@ -565,10 +615,10 @@ const updateQuestion = async (req, res) => {
     if (tier !== undefined)           updates.tier = normalizeTier(tier);
 
     if (options !== undefined) {
-      updates.option_a = options[0]?.text || options[0] || null;
-      updates.option_b = options[1]?.text || options[1] || null;
-      updates.option_c = options[2]?.text || options[2] || null;
-      updates.option_d = options[3]?.text || options[3] || null;
+      updates.option_a = optEn(options[0]);
+      updates.option_b = optEn(options[1]);
+      updates.option_c = optEn(options[2]);
+      updates.option_d = optEn(options[3]);
       updates.option_a_hi = options[0]?.textHi || null;
       updates.option_b_hi = options[1]?.textHi || null;
       updates.option_c_hi = options[2]?.textHi || null;
@@ -580,7 +630,7 @@ const updateQuestion = async (req, res) => {
     }
     if (correctAnswer !== undefined) {
       updates.correct_option = idxToOption(Number(correctAnswer));
-      if (options) updates.correct_answer = options[Number(correctAnswer)]?.text || options[Number(correctAnswer)] || null;
+      if (options) updates.correct_answer = optText(options[Number(correctAnswer)]);
     }
     updates.updated_at = new Date().toISOString();
 
@@ -634,10 +684,10 @@ const bulkImportQuestions = async (req, res) => {
         question_text_hi: q.textHi || null,
         question_type: q.questionType || null,
         image_url: q.imageUrl || null,
-        option_a: q.options[0]?.text || q.options[0] || null,
-        option_b: q.options[1]?.text || q.options[1] || null,
-        option_c: q.options[2]?.text || q.options[2] || null,
-        option_d: q.options[3]?.text || q.options[3] || null,
+        option_a: optEn(q.options[0]),
+        option_b: optEn(q.options[1]),
+        option_c: optEn(q.options[2]),
+        option_d: optEn(q.options[3]),
         option_a_hi: q.options[0]?.textHi || null,
         option_b_hi: q.options[1]?.textHi || null,
         option_c_hi: q.options[2]?.textHi || null,
